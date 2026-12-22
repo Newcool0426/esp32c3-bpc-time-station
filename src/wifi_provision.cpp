@@ -155,7 +155,7 @@ static const char* disconnectReason(unsigned reason)
         case WIFI_REASON_UNSPECIFIED: return "UNSPECIFIED";
         case WIFI_REASON_AUTH_EXPIRE: return "AUTH_EXPIRE";
         case WIFI_REASON_AUTH_LEAVE: return "AUTH_LEAVE";
-        case WIFI_REASON_ASSOC_EXPIRE: return "ASSOC_EXPIRE";
+        case 4: return "DISASSOC_DUE_TO_INACTIVITY"; // ASSOC_EXPIRE on older IDF
         case WIFI_REASON_ASSOC_LEAVE: return "ASSOC_LEAVE";
         case WIFI_REASON_ASSOC_TOOMANY: return "ASSOC_TOOMANY";
         case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "4WAY_HANDSHAKE_TIMEOUT";
