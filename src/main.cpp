@@ -21,6 +21,8 @@
 #endif
 
 #include <WiFi.h>
+#include <esp_system.h>
+#include <esp_attr.h>
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <time.h>
@@ -55,7 +57,9 @@ static uint32_t lastHouseMs  = 0;
 static uint32_t lastLogMs    = 0;
 static int      lastStatus   = -1;
 
-static bool     btnWasDown   = false;
+/* 仅在 BOOT 触发的软件重启后跳过一次自动连接。 */
+static constexpr uint32_t PORTAL_MAGIC = 0x42504357;
+RTC_NOINIT_ATTR static uint32_t portalRequest;
 static uint32_t btnDownMs    = 0;
 
 static String   g_ssid;   /* 当前使用的 Wi-Fi 凭据 */
@@ -361,35 +365,46 @@ void setup()
     wifiProvisionSetDisplay(provisionDisplay);
     Serial.println("[init] starting Wi-Fi provisioning");
 
-    /* 把编译时内置凭据并入列表（若提供且非占位符） */
-    if (WIFI_SSID[0] && strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0) {
-        wifiProvisionAdd(WIFI_SSID, WIFI_PASSWORD);
+    const bool forcePortal = esp_reset_reason() == ESP_RST_SW && portalRequest == PORTAL_MAGIC;
+    portalRequest = 0;
+    // 内置网络只补录一次，避免覆盖网页更新的密码或挤掉已有网络。
+    if (!forcePortal && WIFI_SSID[0] && strcmp(WIFI_SSID, "YOUR_WIFI_SSID") != 0) {
+        String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
+        int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
+        int i = 0;
+        while (i < n && ss[i] != WIFI_SSID) ++i;
+        if (i == n && n < WIFI_MAX_NETS) wifiProvisionAdd(WIFI_SSID, WIFI_PASSWORD);
     }
 
     int wifiCount = wifiProvisionCount();
     Serial.printf("[init] %d saved Wi-Fi network(s)\n", wifiCount);
 
-    if (wifiCount > 0) {
+    if (!forcePortal && wifiCount > 0) {
         Serial.println("[init] scanning & connecting to a known network...");
         if (wifiProvisionConnectAny(10000, g_ssid, g_pass)) {
             Serial.printf("[init] connected to \"%s\"\n", g_ssid.c_str());
         } else {
             Serial.println("[init] no known Wi-Fi in range; will keep retrying in loop");
         }
-        /* 失败由主循环持续重扫重连；长按 BOOT 3 秒可清除并重新配网 */
     } else {
-        Serial.println("[init] no credentials -> starting setup AP");
+        Serial.println("[init] starting setup AP");
         for (;;) {
             String s, p;
-            if (wifiProvisionRunPortal(PORTAL_TIMEOUT_MS, s, p) &&
-                wifiProvisionConnect(s, p, WIFI_CONNECT_TIMEOUT_MS)) {
-                g_ssid = s;
-                g_pass = p;
-                break;
+            if (!wifiProvisionRunPortal(PORTAL_TIMEOUT_MS, s, p)) {
+                ESP.restart();
+                return;
             }
-            Serial.println("[init] setup portal timed out, restarting...");
-            delay(300);
-            ESP.restart();
+            if (!wifiProvisionConnect(s, p, WIFI_CONNECT_TIMEOUT_MS)) {
+                Serial.println("[portal] connection failed, reopening AP");
+                continue;
+            }
+            if (!wifiProvisionAdd(s, p)) {
+                Serial.println("[portal] save failed, reopening AP");
+                continue;
+            }
+            g_ssid = s;
+            g_pass = p;
+            break;
         }
     }
 
@@ -507,19 +522,9 @@ static void maintainButton(uint32_t nowMs)
         }
         uint32_t held = (uint32_t)(nowMs - btnDownMs);
 
-        /* 1s：强制 NTP 重新对时 */
-        if (!btnWasDown && held > 1000) {
-            btnWasDown = true;
-            Serial.println("BOOT 1s -> force NTP resync");
-            configTime(TZ_OFFSET_SEC, DST_OFFSET_SEC,
-                       NTP_SERVER1, NTP_SERVER2, NTP_SERVER3);
-            lastNtpPollMs = lastNtpForceMs = nowMs;
-        }
-        /* 3s：清除 Wi-Fi 凭据并重启进入配网热点 */
-        if (held > WIFI_RESET_HOLD_MS) {
-            Serial.println("BOOT 3s -> clearing Wi-Fi, restarting into setup AP");
-            wifiProvisionClear();
-            delay(200);
+        if (held >= WIFI_PORTAL_HOLD_MS) {
+            Serial.println("BOOT 2s -> setup AP");
+            portalRequest = PORTAL_MAGIC;
             ESP.restart();
         }
     } else {
@@ -528,10 +533,14 @@ static void maintainButton(uint32_t nowMs)
             /* <0.6s：短按，切换负脉冲深度 */
             if (held < 600) {
                 cyclePulseDuty();
+            } else if (held >= 1000) {
+                // 松手后再对时，避免长按配网时同时触发 NTP。
+                configTime(TZ_OFFSET_SEC, DST_OFFSET_SEC,
+                           NTP_SERVER1, NTP_SERVER2, NTP_SERVER3);
+                lastNtpPollMs = lastNtpForceMs = nowMs;
             }
         }
         btnDownMs = 0;
-        btnWasDown = false;
     }
 }
 

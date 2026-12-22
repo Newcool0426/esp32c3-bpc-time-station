@@ -63,14 +63,18 @@ static String loadRaw()
     return s;
 }
 
-static void saveRaw(const String& s)
+static bool saveRaw(const String& s)
 {
     Preferences p;
-    p.begin(NVS_NS, false);
-    p.putString(NVS_KEY, s);
+    if (!p.begin(NVS_NS, false)) return false;
+    if (p.putString(NVS_KEY, s) != s.length()) {
+        p.end();
+        return false;
+    }
     p.remove("ssid");
     p.remove("pass");
     p.end();
+    return true;
 }
 
 int wifiProvisionLoadList(String ssids[], String passes[], int maxN)
@@ -128,7 +132,7 @@ bool wifiProvisionAdd(const String& ssid, const String& pass)
         raw += '\t';
         raw += pp[i];
     }
-    saveRaw(raw);
+    if (!saveRaw(raw)) return false;
     Serial.printf("WiFi saved (%d): %s\n", n, ssid.c_str());
     return true;
 }
@@ -254,7 +258,7 @@ static String configPage()
     h += F("</datalist>");
     h += F("<label>密码</label>");
     h += F("<input name=\"pass\" type=\"password\" placeholder=\"Wi-Fi 密码\">");
-    h += F("<button type=\"submit\">保存并连接</button>");
+    h += F("<button type=\"submit\">连接成功后保存</button>");
     h += F("</form></body></html>");
     return h;
 }
@@ -272,11 +276,10 @@ static void handleSave()
         return;
     }
 
-    wifiProvisionAdd(g_newSsid, g_newPass);
     g_configured = true;
 
     g_server->send(200, "text/html", F("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                                       "<h3>已保存</h3><p>设备正在连接 Wi-Fi，请稍候…</p>"));
+                                       "<h3>正在连接 Wi-Fi</h3><p>连接成功后才会保存。若连接失败，请重新连接配网热点并重试。</p>"));
     Serial.printf("Provisioned: SSID=\"%s\"\n", g_newSsid.c_str());
 }
 
@@ -297,6 +300,8 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
 
     /* 先扫描可用网络，供页面下拉选择 */
     WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect();
     delay(50);
     int n = WiFi.scanNetworks();
     g_options = "";
@@ -344,7 +349,7 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
         g_dns->processNextRequest();
         g_server->handleClient();
 
-        if (g_configured) { ok = true; break; }
+        if (g_configured) { delay(250); ok = true; break; }
         if (millis() - start > timeoutMs) break;
 
         if (millis() - lastDisp > 500) {

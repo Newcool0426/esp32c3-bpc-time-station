@@ -26,5 +26,5 @@ bool wifiProvisionConnect(const String& ssid, const String& pass, uint32_t timeo
 /* 扫描周围网络，自动连接已知网络中信号最好的一组 */
 bool wifiProvisionConnectAny(uint32_t perNetTimeoutMs, String& outSsid, String& outPass);
 
-/* 开启配置热点并等待用户提交，成功则通过 outSsid/outPass 返回刚保存的网络 */
+/* 开启配置热点并等待用户提交，成功则通过 outSsid/outPass 返回待验证的网络，不写入 NVS */
 bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass);

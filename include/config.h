@@ -72,4 +72,4 @@
 #define AP_SSID_PREFIX            "BPC-TimeStation"
 #define WIFI_CONNECT_TIMEOUT_MS   15000
 #define PORTAL_TIMEOUT_MS         (5UL * 60UL * 1000UL)
-#define WIFI_RESET_HOLD_MS        3000    /* 运行中长按 BOOT 3s 清除配网并重开热点 */
+#define WIFI_PORTAL_HOLD_MS       2000    /* 长按 BOOT 强制配网，保留已有网络 */
