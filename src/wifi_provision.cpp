@@ -394,6 +394,7 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
     bool apOk = WiFi.softAP(ap);
     delay(100);
     IPAddress ip = WiFi.softAPIP();
+    const String ipText = ip.toString();
 
     g_server = new WebServer(80);
     g_dns    = new DNSServer();
@@ -420,11 +421,9 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
         if (g_configured) { delay(250); ok = true; break; }
         if (millis() - start > timeoutMs) break;
 
-        if (millis() - lastDisp > 500) {
+        if (millis() - lastDisp >= 60) {
             lastDisp = millis();
-            char ssidLine[44];
-            snprintf(ssidLine, sizeof(ssidLine), "AP:%s", ap);
-            show("WiFi 设置", ssidLine, ip.toString().c_str());
+            show("AP", ap, ipText.c_str());
         }
         if (millis() - lastLog > 3000) {
             lastLog = millis();

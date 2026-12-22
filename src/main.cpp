@@ -4,8 +4,8 @@
  * ----------------------------------------------------------------------------
  *  - 载波：68.5 kHz (LEDC) 从 GPIO0 经串联电阻驱动磁耦合线圈天线
  *  - 时间：Wi-Fi 连接 + NTP 同步（中国标准时间 UTC+8）
- *  - 显示：0.42" OLED (SSD1306 128x64 显存, 可见 72x40, 偏移 30,12)
- *          点阵字体显示 时:分:秒
+ *  - 显示：0.42" OLED (SSD1306 128x64 显存, 可见 72x40, 偏移 30,24)
+ *          大号时分，底栏显示日期、星期和秒数
  *  - 指示：板载 LED (GPIO8, 低电平点亮) 指示授时状态
  *  - 信号：每 20 秒一帧的 BPC 四进制时间码
  *
@@ -136,12 +136,54 @@ static inline void carrierPulse()
 }
 
 /* -------------------------------------------------------------- OLED ----- */
+// 在可见窗口内居中，按实测字宽降级。无法容纳的外部文本用省略号标明。
 static void centerStr(int baselineY, const char* s)
 {
-    int w = (int)u8g2.getStrWidth(s);
-    int x = OLED_OFF_X + (OLED_W - w) / 2;
-    if (x < OLED_OFF_X) x = OLED_OFF_X;
-    u8g2.drawStr(x, baselineY, s);
+    if (u8g2.getStrWidth(s) > OLED_W) u8g2.setFont(u8g2_font_6x10_tr);
+    if (u8g2.getStrWidth(s) > OLED_W) u8g2.setFont(u8g2_font_4x6_tr);
+    char shortened[19];
+    if (u8g2.getStrWidth(s) > OLED_W) {
+        snprintf(shortened, sizeof(shortened), "%.15s...", s);
+        s = shortened;
+    }
+    int w = u8g2.getStrWidth(s);
+    u8g2.drawStr(OLED_OFF_X + (OLED_W - w) / 2, baselineY, s);
+}
+
+// 以每秒约 16 像素往返，首尾各停 1.5 秒。短名称保持居中。
+static int portalOffset(int extra, uint32_t elapsed)
+{
+    if (extra <= 0) return 0;
+    const uint32_t pause = 1500;
+    const uint32_t travel = extra * 60U;
+    const uint32_t half = pause + travel;
+    uint32_t phase = elapsed % (half * 2);
+    bool back = phase >= half;
+    if (back) phase -= half;
+    int step = phase < pause ? 0 : (phase - pause) / 60;
+    return back ? extra - step : step;
+}
+
+static void drawPortal(const char* ap, const char* ip, uint32_t elapsed)
+{
+    u8g2.setFont(u8g2_font_7x13B_tr);
+    int extra = (int)u8g2.getStrWidth(ap) - OLED_W;
+    int offset = extra > 0 ? portalOffset(extra, elapsed) : extra / 2;
+    // 首尾停留时不重复占用软件 I2C 总线。
+    static int previous = 0;
+    if (elapsed && offset == previous) return;
+    previous = offset;
+    u8g2.clearBuffer();
+    u8g2.setFont(u8g2_font_5x8_tr);
+    centerStr(OLED_OFF_Y + 7, "WI-FI SETUP");
+    u8g2.setFont(u8g2_font_7x13B_tr);
+    u8g2.setClipWindow(OLED_OFF_X, OLED_OFF_Y, OLED_OFF_X + OLED_W, OLED_OFF_Y + OLED_H);
+    u8g2.drawStr(OLED_OFF_X - offset, OLED_OFF_Y + 23, ap);
+    u8g2.setMaxClipWindow();
+    u8g2.drawHLine(OLED_OFF_X + 2, OLED_OFF_Y + 28, OLED_W - 4);
+    u8g2.setFont(u8g2_font_6x10_tr);
+    centerStr(OLED_OFF_Y + 38, ip);
+    u8g2.sendBuffer();
 }
 
 static const char* statusLine()
@@ -175,122 +217,47 @@ static void provisionDisplay(const char* l1, const char* l2, const char* l3)
         ledWrite(state);
         nextToggle = nowMs + 300;
     }
-    drawStatusScreen(l1, l2, l3);
-}
-
-/* ============================================================ 点阵数字 ====
- * 自己绘制 4x6 点阵数字：每个"点"是 2x2 方块，点与点之间留 1px 间隔，
- * 呈现真正的点阵(矩阵)外观。两行显示：第一行 时:分，第二行 秒。
- * ========================================================================= */
-#define DM_DOT    2
-#define DM_GAP    1
-#define DM_ROWS   6
-#define DM_PITCH  (DM_DOT + DM_GAP)                            /* 3 */
-#define DM_LINE_H (DM_ROWS * DM_DOT + (DM_ROWS - 1) * DM_GAP)  /* 17 */
-
-struct DmGlyph { uint8_t w; uint8_t rows[DM_ROWS]; };
-
-static const DmGlyph DM_GLYPH_0 = {4, {0b1111,0b1001,0b1001,0b1001,0b1001,0b1111}};
-static const DmGlyph DM_GLYPH_1 = {4, {0b0100,0b1100,0b0100,0b0100,0b0100,0b1110}};
-static const DmGlyph DM_GLYPH_2 = {4, {0b1111,0b0001,0b0010,0b0100,0b1000,0b1111}};
-static const DmGlyph DM_GLYPH_3 = {4, {0b1111,0b0001,0b0111,0b0001,0b0001,0b1111}};
-static const DmGlyph DM_GLYPH_4 = {4, {0b1001,0b1001,0b1001,0b1111,0b0001,0b0001}};
-static const DmGlyph DM_GLYPH_5 = {4, {0b1111,0b1000,0b1111,0b0001,0b0001,0b1111}};
-static const DmGlyph DM_GLYPH_6 = {4, {0b1111,0b1000,0b1111,0b1001,0b1001,0b1111}};
-static const DmGlyph DM_GLYPH_7 = {4, {0b1111,0b0001,0b0010,0b0100,0b0100,0b0100}};
-static const DmGlyph DM_GLYPH_8 = {4, {0b1111,0b1001,0b1111,0b1001,0b1001,0b1111}};
-static const DmGlyph DM_GLYPH_9 = {4, {0b1111,0b1001,0b1001,0b1111,0b0001,0b1111}};
-static const DmGlyph DM_GLYPH_COLON = {1, {0,1,0,0,1,0}};   /* 两个独立的方点 */
-
-static const DmGlyph* dmGlyph(char c)
-{
-    switch (c) {
-        case '0': return &DM_GLYPH_0;
-        case '1': return &DM_GLYPH_1;
-        case '2': return &DM_GLYPH_2;
-        case '3': return &DM_GLYPH_3;
-        case '4': return &DM_GLYPH_4;
-        case '5': return &DM_GLYPH_5;
-        case '6': return &DM_GLYPH_6;
-        case '7': return &DM_GLYPH_7;
-        case '8': return &DM_GLYPH_8;
-        case '9': return &DM_GLYPH_9;
-        case ':': return &DM_GLYPH_COLON;
-    }
-    return nullptr;
-}
-
-static int dmGlyphWidth(const DmGlyph* g)
-{
-    return g->w * DM_DOT + (g->w - 1) * DM_GAP;
-}
-
-static int dmStringWidth(const char* s, int gap)
-{
-    int w = 0;
-    bool first = true;
-    for (; *s; ++s) {
-        const DmGlyph* g = dmGlyph(*s);
-        if (!g) continue;
-        if (!first) w += gap;
-        w += dmGlyphWidth(g);
-        first = false;
-    }
-    return w;
-}
-
-static void dmDrawGlyph(int x, int y, const DmGlyph* g)
-{
-    for (int r = 0; r < DM_ROWS; ++r) {
-        for (int c = 0; c < g->w; ++c) {
-            if (g->rows[r] & (1 << (g->w - 1 - c))) {
-                u8g2.drawBox(x + c * DM_PITCH, y + r * DM_PITCH, DM_DOT, DM_DOT);
-            }
-        }
+    static bool inPortal = false;
+    static uint32_t started;
+    if (strcmp(l1, "AP") == 0) {
+        if (!inPortal) started = nowMs;
+        inPortal = true;
+        drawPortal(l2, l3, nowMs - started);
+    } else {
+        inPortal = false;
+        drawStatusScreen(l1, l2, l3);
     }
 }
 
-static void dmDrawString(int x, int y, const char* s, int gap)
-{
-    bool first = true;
-    for (; *s; ++s) {
-        const DmGlyph* g = dmGlyph(*s);
-        if (!g) continue;
-        if (!first) x += gap;
-        first = false;
-        dmDrawGlyph(x, y, g);
-        x += dmGlyphWidth(g);
-    }
-}
-
-static void dmDrawCentered(int y, const char* s, int gap)
-{
-    int x = OLED_OFF_X + (OLED_W - dmStringWidth(s, gap)) / 2;
-    if (x < OLED_OFF_X) x = OLED_OFF_X;
-    dmDrawString(x, y, s, gap);
-}
-
-/* 两行点阵时间：第一行 时:分，第二行 秒（或临时提示） */
+/* 24 像素高的实心数字。底栏独立显示秒数，主时钟保持固定。 */
 static void renderClock(const struct tm* t)
 {
-    char hm[8];
-    char ss[3];
-    snprintf(hm, sizeof(hm), "%02d:%02d", t->tm_hour, t->tm_min);
-    snprintf(ss, sizeof(ss), "%02d", t->tm_sec);
-
-    const int gap     = 4;   /* 字符间距 */
-    const int lineGap = 4;   /* 两行之间的间距，避免重叠 */
+    static const char* const days[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+    char hours[3], minutes[3], date[6], sec[3];
+    strftime(hours, sizeof(hours), "%H", t);
+    strftime(minutes, sizeof(minutes), "%M", t);
+    strftime(date, sizeof(date), "%m/%d", t);
+    strftime(sec, sizeof(sec), "%S", t);
 
     u8g2.clearBuffer();
-    dmDrawCentered(OLED_OFF_Y, hm, gap);
+    u8g2.setFont(u8g2_font_logisoso24_tn);
+    // 每位数字步进 15px，冒号单独居中，避免窄字形导致整行左右跳动。
+    u8g2.drawStr(OLED_OFF_X, OLED_OFF_Y + 24, hours);
+    u8g2.drawStr(OLED_OFF_X + 41, OLED_OFF_Y + 24, minutes);
+    u8g2.drawRBox(OLED_OFF_X + 34, OLED_OFF_Y + 6, 4, 4, 1);
+    u8g2.drawRBox(OLED_OFF_X + 34, OLED_OFF_Y + 15, 4, 4, 1);
     if (g_toast[0] && (int32_t)(millis() - g_toastUntil) < 0) {
-        u8g2.setFont(u8g2_font_4x6_tr);
-        int w = (int)u8g2.getStrWidth(g_toast);
-        int x = OLED_OFF_X + (OLED_W - w) / 2;
-        if (x < OLED_OFF_X) x = OLED_OFF_X;
-        u8g2.drawStr(x, OLED_OFF_Y + DM_LINE_H + lineGap + 12, g_toast);
+        u8g2.setFont(u8g2_font_6x10_tr);
+        centerStr(OLED_OFF_Y + 38, g_toast);
     } else {
-        dmDrawCentered(OLED_OFF_Y + DM_LINE_H + lineGap, ss, gap);
+        u8g2.setFont(u8g2_font_6x10_tr);
+        u8g2.drawStr(OLED_OFF_X + 1, OLED_OFF_Y + 37, date);
+        u8g2.drawStr(OLED_OFF_X + 34, OLED_OFF_Y + 37, days[t->tm_wday]);
+        u8g2.drawRBox(OLED_OFF_X + 54, OLED_OFF_Y + 27, 18, 13, 2);
+        u8g2.setDrawColor(0);
+        u8g2.setFont(u8g2_font_7x13B_tr);
+        u8g2.drawStr(OLED_OFF_X + 56, OLED_OFF_Y + 38, sec);
+        u8g2.setDrawColor(1);
     }
     u8g2.sendBuffer();
 }
