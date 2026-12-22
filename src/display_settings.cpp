@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <esp_random.h>
 #include "portal_page.h"
+#include "wifi_provision.h"
 
 namespace {
 DisplaySettings current;
@@ -52,13 +53,92 @@ bool parseLevel(const String& text, uint8_t& result)
     return true;
 }
 
-void page(WebServer& server, bool onPortal, int status, const char* notice)
+bool hasControlChars(const String& text)
+{
+    for (size_t i = 0; i < text.length(); ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (c < 0x20 || c == 0x7F) return true;
+    }
+    return false;
+}
+
+// 仅查询当前连接，不扫描周围网络，也不读取 NVS 中的密码。
+String connectionInfo()
+{
+    if (WiFi.status() != WL_CONNECTED) return F("<p>Wi-Fi 已断开，请稍后刷新。</p>");
+    String html;
+    html.reserve(512);
+    html += F("<dl><div class='row'><dt>当前网络</dt><dd><bdi>");
+    html += portal::htmlEscape(WiFi.SSID());
+    html += F("</bdi></dd></div><div class='row'><dt>设备 IP</dt><dd>");
+    html += WiFi.localIP().toString();
+    html += F("</dd></div><div class='row'><dt>信号强度</dt><dd>");
+    int rssi = WiFi.RSSI();
+    if (rssi < 0) {
+        html += String(rssi);
+        html += F(" dBm");
+    } else {
+        html += F("暂无数据");
+    }
+    html += F("</dd></div><div class='row'><dt>频段与信道</dt><dd>2.4 GHz · 信道 ");
+    html += String(WiFi.channel());
+    html += F("</dd></div></dl>");
+    return html;
+}
+
+void appendAddWifiSection(String& html, int wifiStatus, const char* wifiNotice, const String& draftSsid)
+{
+    String ssids[WIFI_MAX_NETS];
+    int n = wifiProvisionLoadSsids(ssids, WIFI_MAX_NETS);
+    const bool online = WiFi.status() == WL_CONNECTED;
+    const String currentSsid = online ? WiFi.SSID() : String("");
+
+    html += portal::wifiAddHead;
+    html += String(n);
+    html += F(" / ");
+    html += String(WIFI_MAX_NETS);
+    html += F("</small></div>");
+    if (wifiNotice) {
+        html += wifiStatus == 200 ? "<p role='status'>" : "<p role='alert'>";
+        html += wifiNotice;
+        html += "</p>";
+    }
+    html += portal::wifiAddFormPre;
+    html += token;
+    html += portal::wifiAddFormMid;
+    if (!draftSsid.isEmpty()) html += portal::htmlEscape(draftSsid);
+    html += portal::wifiAddFormPost;
+    if (n > 0) {
+        html += F("<ul>");
+        for (int i = 0; i < n; ++i) {
+            html += portal::savedWifiItem;
+            html += portal::htmlEscape(ssids[i]);
+            html += F("</bdi>");
+            if (online && ssids[i] == currentSsid) html += F("<span class='tag'>当前</span>");
+            html += F("</li>");
+        }
+        html += F("</ul>");
+        if (n == WIFI_MAX_NETS) {
+            html += F("<small class='note'>已达 8 个上限，仍可更新已有网络密码；如需删除请长按 BOOT 2 秒进入配网。</small>");
+        }
+    } else {
+        html += F("<p>还没有保存的网络。</p>");
+    }
+}
+
+void page(WebServer& server, bool onPortal, int status, const char* notice,
+          const char* wifiNotice = nullptr, const String& draftSsid = String(""))
 {
     const DisplaySettings s = displaySettings();
     String html;
-    html.reserve(sizeof(portal::head) + sizeof(portal::display) + 512);
+    html.reserve(sizeof(portal::head) + sizeof(portal::display) + 512 +
+                 (onPortal ? 0 : sizeof(portal::wifiCard) + sizeof(portal::wifiRefresh) +
+                                 sizeof(portal::wifiAddHead) + sizeof(portal::wifiAddFormPre) +
+                                 sizeof(portal::wifiAddFormMid) + sizeof(portal::wifiAddFormPost) +
+                                 WIFI_MAX_NETS * (sizeof(portal::savedWifiItem) + 64) + 768));
     html += portal::head;
-    html.replace("Wi-Fi 设置", "显示设置");
+    html.replace("Wi-Fi 设置", onPortal ? "显示设置" : "设备设置");
+    if (!onPortal) html += F("<h2 style='margin-bottom:14px'>显示设置</h2>");
     if (notice) {
         html += status == 200 ? "<p role='status'>" : "<p role='alert'>";
         html += notice;
@@ -74,7 +154,14 @@ void page(WebServer& server, bool onPortal, int status, const char* notice)
     html.replace("@night@", String(s.night));
     html.replace("@led@", s.led ? "checked" : "");
     html.replace("@token@", token);
-    if (onPortal) html += F("<a class='note' href='/'>返回 Wi-Fi 设置</a>");
+    if (onPortal) {
+        html += F("<a class='note' href='/'>返回 Wi-Fi 设置</a>");
+    } else {
+        html += portal::wifiCard;
+        html += connectionInfo();
+        html += portal::wifiRefresh;
+        appendAddWifiSection(html, status, wifiNotice, draftSsid);
+    }
     html += portal::end;
     server.sendHeader("Cache-Control", "no-store");
     server.sendHeader("X-Frame-Options", "DENY");
@@ -103,6 +190,44 @@ void save(WebServer& server, bool onPortal)
     }
     server.sendHeader("Location", "/settings?saved=1");
     server.send(303, "text/plain", "");
+}
+
+void saveWifi(WebServer& server)
+{
+    String ssid = server.arg("ssid");
+    String pass = server.arg("pass");
+    ssid.trim();
+    if (server.arg("token") != token) {
+        page(server, false, 403, nullptr, "页面已过期，请刷新后重试。", ssid);
+        return;
+    }
+    if (ssid.isEmpty() || ssid.length() > 32 || hasControlChars(ssid)) {
+        page(server, false, 400, nullptr, "未保存，请检查 Wi-Fi 名称（1 至 32 字节，不能含控制字符）。", ssid);
+        return;
+    }
+    if ((!pass.isEmpty() && (pass.length() < 8 || pass.length() > 64)) || hasControlChars(pass)) {
+        page(server, false, 400, nullptr, "未保存，密码请留空（开放网络）或填写 8 至 64 位。", ssid);
+        return;
+    }
+    switch (wifiProvisionSave(ssid, pass)) {
+        case WifiSaveResult::Added:
+            server.sendHeader("Location", "/settings?wifi=added#add-wifi");
+            server.send(303, "text/plain", "");
+            return;
+        case WifiSaveResult::Updated:
+            server.sendHeader("Location", "/settings?wifi=updated#add-wifi");
+            server.send(303, "text/plain", "");
+            return;
+        case WifiSaveResult::Full:
+            page(server, false, 409, nullptr, "网络列表已满（最多 8 个）。可更新已有网络密码，或长按 BOOT 2 秒进入配网删除旧网络。", ssid);
+            return;
+        case WifiSaveResult::Invalid:
+            page(server, false, 400, nullptr, "未保存，请检查 Wi-Fi 名称和密码。", ssid);
+            return;
+        case WifiSaveResult::Failed:
+            page(server, false, 500, nullptr, "写入失败，原有网络已保留。", ssid);
+            return;
+    }
 }
 
 // 让慢速 HTTP 客户端在独立任务中等待，避免阻塞主循环的 BPC 脉冲。
@@ -160,9 +285,23 @@ void attachDisplayPage(WebServer& server, bool onPortal)
     for (size_t i = 0; i < 32; i += 8)
         snprintf(token + i, 9, "%08lx", (unsigned long)esp_random());
     auto get = [&server, onPortal]() {
-        page(server, onPortal, 200, server.arg("saved") == "1" ? "设置已保存" : nullptr);
+        const char* notice = server.arg("saved") == "1" ? "设置已保存" : nullptr;
+        const char* wifiNotice = nullptr;
+        if (!onPortal) {
+            String w = server.arg("wifi");
+            if (w == "added") wifiNotice = "已添加到已知网络，进入该网络范围后将自动连接。";
+            else if (w == "updated") wifiNotice = "已更新该网络的 Wi-Fi 密码。";
+        }
+        page(server, onPortal, 200, notice, wifiNotice);
     };
-    if (!onPortal) server.on("/", HTTP_GET, get);
+    if (!onPortal) {
+        server.on("/", HTTP_GET, get);
+        server.on("/connection", HTTP_GET, [&server]() {
+            server.sendHeader("Cache-Control", "no-store");
+            server.send(200, "text/html; charset=utf-8", connectionInfo());
+        });
+        server.on("/wifi", HTTP_POST, [&server]() { saveWifi(server); });
+    }
     server.on("/settings", HTTP_GET, get);
     server.on("/settings", HTTP_POST, [&server, onPortal]() { save(server, onPortal); });
 }

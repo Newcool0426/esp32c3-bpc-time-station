@@ -16,6 +16,8 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 /* --------------------------------------------------------------- 状态 ---- */
 static ProvisionDisplayFn g_disp = nullptr;
@@ -31,27 +33,32 @@ static void show(WifiScreen page, const char* detail, const char* footer)
     if (g_disp) g_disp(page, detail, footer);
 }
 
-static String htmlEscape(const String& in)
-{
-    String o;
-    o.reserve(in.length() + 8);
-    for (size_t i = 0; i < in.length(); ++i) {
-        char c = in[i];
-        switch (c) {
-            case '&':  o += F("&amp;");  break;
-            case '<':  o += F("&lt;");   break;
-            case '>':  o += F("&gt;");   break;
-            case '"':  o += F("&quot;"); break;
-            case '\'': o += F("&#39;");  break;
-            default:   o += c;
-        }
-    }
-    return o;
-}
-
 /* --------------------------------------------------------------- 存储 ---- */
 static const char* NVS_NS  = "bpcwifi";
 static const char* NVS_KEY = "list";
+
+#if defined(ESP_PLATFORM)
+struct NvsLock {
+    static SemaphoreHandle_t mutex() {
+        static StaticSemaphore_t storage;
+        static SemaphoreHandle_t handle = xSemaphoreCreateMutexStatic(&storage);
+        return handle;
+    }
+    NvsLock() { xSemaphoreTake(mutex(), portMAX_DELAY); }
+    ~NvsLock() { xSemaphoreGive(mutex()); }
+};
+#else
+struct NvsLock {};
+#endif
+
+static bool hasControlChars(const String& s)
+{
+    for (size_t i = 0; i < s.length(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7F) return true;
+    }
+    return false;
+}
 
 static String loadRaw()
 {
@@ -89,7 +96,7 @@ static bool saveRaw(const String& s)
     return true;
 }
 
-int wifiProvisionLoadList(String ssids[], String passes[], int maxN)
+static int loadListUnlocked(String ssids[], String passes[], int maxN)
 {
     String raw = loadRaw();
     int n = 0, pos = 0;
@@ -104,33 +111,60 @@ int wifiProvisionLoadList(String ssids[], String passes[], int maxN)
         s.trim();
         if (s.isEmpty()) continue;
         ssids[n] = s;
-        passes[n] = p;
+        if (passes) passes[n] = p;
         ++n;
     }
     return n;
 }
 
-int wifiProvisionCount()
+int wifiProvisionLoadList(String ssids[], String passes[], int maxN)
 {
-    String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
-    return wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
+    NvsLock lock;
+    return loadListUnlocked(ssids, passes, maxN);
 }
 
-bool wifiProvisionAdd(const String& ssid, const String& pass)
+int wifiProvisionLoadSsids(String ssids[], int maxN)
 {
-    if (ssid.isEmpty()) return false;
+    NvsLock lock;
+    return loadListUnlocked(ssids, nullptr, maxN);
+}
 
+int wifiProvisionCount()
+{
+    String ss[WIFI_MAX_NETS];
+    return wifiProvisionLoadSsids(ss, WIFI_MAX_NETS);
+}
+
+bool wifiProvisionHasRoom(const String& ssid)
+{
+    String ss[WIFI_MAX_NETS];
+    int n = wifiProvisionLoadSsids(ss, WIFI_MAX_NETS);
+    for (int i = 0; i < n; ++i) if (ss[i] == ssid) return true;
+    return n < WIFI_MAX_NETS;
+}
+
+WifiSaveResult wifiProvisionSave(const String& ssid, const String& pass)
+{
+    String clean = ssid;
+    clean.trim();
+    if (clean.isEmpty() || clean.length() > 32 || pass.length() > 64 ||
+        hasControlChars(clean) || hasControlChars(pass)) {
+        return WifiSaveResult::Invalid;
+    }
+
+    NvsLock lock;
     String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
-    int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
+    int n = loadListUnlocked(ss, pp, WIFI_MAX_NETS);
 
     int idx = -1;
-    for (int i = 0; i < n; ++i) if (ss[i] == ssid) { idx = i; break; }
+    for (int i = 0; i < n; ++i) if (ss[i] == clean) { idx = i; break; }
 
-    if (idx < 0) {
-        if (n >= WIFI_MAX_NETS) return false;
+    const bool updated = idx >= 0;
+    if (!updated) {
+        if (n >= WIFI_MAX_NETS) return WifiSaveResult::Full;
         idx = n++;
     }
-    ss[idx] = ssid;
+    ss[idx] = clean;
     pp[idx] = pass;
 
     String raw;
@@ -140,13 +174,20 @@ bool wifiProvisionAdd(const String& ssid, const String& pass)
         raw += '\t';
         raw += pp[i];
     }
-    if (!saveRaw(raw)) return false;
-    Serial.printf("WiFi saved (%d): %s\n", n, ssid.c_str());
-    return true;
+    if (!saveRaw(raw)) return WifiSaveResult::Failed;
+    Serial.printf("WiFi %s (%d): %s\n", updated ? "updated" : "saved", n, clean.c_str());
+    return updated ? WifiSaveResult::Updated : WifiSaveResult::Added;
+}
+
+bool wifiProvisionAdd(const String& ssid, const String& pass)
+{
+    WifiSaveResult r = wifiProvisionSave(ssid, pass);
+    return r == WifiSaveResult::Added || r == WifiSaveResult::Updated;
 }
 
 bool wifiProvisionSkipBuiltin()
 {
+    NvsLock lock;
     Preferences p;
     if (!p.begin(NVS_NS, true)) return false;
     bool skip = p.getString("forgotBuiltin", "") == WIFI_SSID;
@@ -158,6 +199,7 @@ bool wifiProvisionSkipBuiltin()
 static bool forgetNetwork(const String& ssid)
 {
     if (ssid.isEmpty()) return false;
+    NvsLock lock;
     String raw = loadRaw();
     int start = 0;
     while (start < (int)raw.length()) {
@@ -388,7 +430,7 @@ static void handleRoot()
         h += F("<ul>");
         for (int i = 0; i < n; ++i) {
             h += portal::network;
-            String name = htmlEscape(ss[i]);
+            String name = portal::htmlEscape(ss[i]);
             h += name;
             h += portal::removeForm;
             h += name;
@@ -423,19 +465,17 @@ static void handleSave()
     g_newSsid = g_server->arg("ssid");
     g_newPass = g_server->arg("pass");
     g_newSsid.trim();
-    if (g_newSsid.isEmpty() || g_newSsid.length() > 32) {
-        messagePage(400, "请检查网络名称", "Wi-Fi 名称不能为空，最长为 32 字节。");
+    if (g_newSsid.isEmpty() || g_newSsid.length() > 32 || hasControlChars(g_newSsid)) {
+        messagePage(400, "请检查网络名称", "Wi-Fi 名称不能为空，最长为 32 字节，且不能包含控制字符。");
         return;
     }
-    String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
-    int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
-    if (n == WIFI_MAX_NETS) {
-        int i = 0;
-        while (i < n && ss[i] != g_newSsid) ++i;
-        if (i == n) {
-            messagePage(409, "网络列表已满", "请先删除一个不再使用的网络，再添加新网络。");
-            return;
-        }
+    if (g_newPass.length() > 64 || hasControlChars(g_newPass)) {
+        messagePage(400, "请检查 Wi-Fi 密码", "密码最长为 64 字节，且不能包含控制字符。");
+        return;
+    }
+    if (!wifiProvisionHasRoom(g_newSsid)) {
+        messagePage(409, "网络列表已满", "请先删除一个不再使用的网络，再添加新网络。");
+        return;
     }
     g_configured = true;
     messagePage(200, "正在连接 Wi-Fi", "配网热点将暂时关闭。请查看授时站屏幕，连接成功后会自动保存。若连接失败，请重新加入配网热点，再试一次。", false);
@@ -474,7 +514,7 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
             String s = WiFi.SSID(i);
             if (s.isEmpty()) continue;
             g_options += F("<option value=\"");
-            g_options += htmlEscape(s);
+            g_options += portal::htmlEscape(s);
             g_options += F("\"></option>");
         }
     }

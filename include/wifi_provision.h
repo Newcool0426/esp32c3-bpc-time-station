@@ -15,9 +15,14 @@ void wifiProvisionSetDisplay(ProvisionDisplayFn fn);
 
 #define WIFI_MAX_NETS 8                  /* 最多保存的网络组数 */
 
+enum class WifiSaveResult { Added, Updated, Full, Invalid, Failed };
+
 /* NVS 中的多组 Wi-Fi 凭据 */
 int  wifiProvisionCount();
 int  wifiProvisionLoadList(String ssids[], String passes[], int maxN);
+int  wifiProvisionLoadSsids(String ssids[], int maxN);           /* 仅读取名称，不读取密码 */
+bool wifiProvisionHasRoom(const String& ssid);
+WifiSaveResult wifiProvisionSave(const String& ssid, const String& pass); /* 原子校验并添加/更新 */
 bool wifiProvisionAdd(const String& ssid, const String& pass);   /* 添加/更新一组 */
 bool wifiProvisionSkipBuiltin();                                 /* 用户已删除内置网络 */
 

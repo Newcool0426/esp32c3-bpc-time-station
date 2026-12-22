@@ -1,7 +1,27 @@
 #pragma once
+#include <Arduino.h>
 
 // 配网热点没有外网。页面样式、插画及交互直接随固件提供。
 namespace portal {
+inline String htmlEscape(const String& in)
+{
+    String o;
+    o.reserve(in.length() + 8);
+    for (size_t i = 0; i < in.length(); ++i) {
+        char c = in[i];
+        switch (c) {
+            case '&':  o += F("&amp;");  break;
+            case '<':  o += F("&lt;");   break;
+            case '>':  o += F("&gt;");   break;
+            case '"':  o += F("&quot;"); break;
+            case '\'': o += F("&#39;");  break;
+            default:   o += c;
+        }
+    }
+    return o;
+}
+
+
 static const char head[] = R"HTML(<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -141,8 +161,22 @@ input:checked:before{transform:translateX(20px)}
 #prefs article{border-top:1px solid var(--line);padding-top:16px;margin:0 0 18px}
 #prefs small{display:block;font-weight:400}
 #prefs strong{display:block;margin-bottom:3px;font-size:16px}
+.wifi-title{display:flex;gap:9px;align-items:center;font-size:16px}
+.wifi-title svg{color:var(--accent);width:20px;height:20px}
+#wifi dl{margin:10px 0 0;font-size:14px}
+#wifi .row{padding:7px 0;gap:16px}
+#wifi dt{color:var(--muted);flex:none}
+#wifi dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#wifi bdi{white-space:pre-wrap;font-weight:600}
 [role=status],[role=alert]{background:#e6f9ef;color:var(--accent);padding:10px 12px;margin:0 0 16px;border-radius:10px}
 [role=alert]{color:var(--warn);background:#fff0ed}
+#add-wifi form{margin-top:14px}
+#add-wifi [role=status],#add-wifi [role=alert]{margin:12px 0 0}
+#add-wifi .saved-head{border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
+#add-wifi .saved-head strong{font-size:15px}
+#add-wifi li{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px}
+#add-wifi bdi{white-space:pre-wrap}
+#add-wifi .tag{background:#e6f9ef;color:var(--accent);font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;flex:none}
 </style>
 <form id="prefs" method="post" action="/settings">
 <input type="hidden" name="token" value="@token@">
@@ -182,6 +216,66 @@ input:checked:before{transform:translateX(20px)}
 })();
 </script>
 )HTML";
+
+static const char wifiCard[] = R"HTML(</section>
+<section id="wifi">
+<div class="row"><h2 class="wifi-title">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.01"/></svg>
+Wi-Fi 信息</h2><button class="link" type="button" id="refresh" hidden>刷新</button></div>
+<div id="connection" aria-live="polite">)HTML";
+
+static const char wifiRefresh[] = R"HTML(</div>
+<script>
+(function(){
+ if(!window.fetch)return;
+ var btn=document.getElementById('refresh');
+ btn.hidden=false;
+ btn.onclick=async function(){
+   btn.disabled=true;
+   btn.textContent='刷新中…';
+   try{
+     var res=await fetch('/connection',{cache:'no-store'});
+     if(!res.ok)throw Error();
+     document.getElementById('connection').innerHTML=await res.text();
+     btn.textContent='刷新';
+   }catch(e){btn.textContent='重试'}
+   btn.disabled=false;
+ };
+})();
+</script>)HTML";
+
+static const char wifiAddHead[] = R"HTML(</section>
+<section id="add-wifi">
+<div class="row"><h2>添加 Wi-Fi</h2><small>)HTML";
+
+static const char wifiAddFormPre[] = R"HTML(<form id="wifi-form" method="post" action="/wifi#add-wifi">
+<input type="hidden" name="token" value=")HTML";
+
+static const char wifiAddFormMid[] = R"HTML(">
+<label for="wifi-ssid">网络名称</label>
+<div class="field"><input id="wifi-ssid" name="ssid" value=")HTML";
+
+static const char wifiAddFormPost[] = R"HTML(" placeholder="输入 2.4 GHz Wi-Fi 名称" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" style="padding-right:13px"></div>
+<div class="row"><label for="wifi-pwd">Wi-Fi 密码</label><small>开放网络可留空</small></div>
+<div class="field"><input id="wifi-pwd" name="pass" type="password" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="wifi-reveal" hidden>显示</button></div>
+<button class="primary" type="submit">保存 Wi-Fi</button>
+<small class="note">仅支持 2.4 GHz，不切换当前连接；同名网络将更新密码</small>
+</form>
+<script>
+(function(){
+ var pwd=document.getElementById('wifi-pwd'),eye=document.getElementById('wifi-reveal');
+ if(!pwd||!eye)return;
+ eye.hidden=false;
+ eye.onclick=function(){
+   var show=pwd.type==='password';
+   pwd.type=show?'text':'password';
+   eye.textContent=show?'隐藏':'显示';
+ };
+})();
+</script>
+<div class="saved-head row"><strong>已保存的网络</strong><small>断线或重启后自动尝试</small></div>)HTML";
+
+static const char savedWifiItem[] = R"HTML(<li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.01"/></svg><bdi>)HTML";
 
 static const char end[] = "</section></main></body></html>";
 }
