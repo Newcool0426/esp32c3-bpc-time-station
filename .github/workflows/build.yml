@@ -34,7 +34,7 @@ jobs:
       - name: Install PlatformIO and esptool
         run: |
           python -m pip install --upgrade pip
-          python -m pip install platformio esptool
+          python -m pip install platformio "esptool>=5,<6"
 
       # 用仓库 Secrets 生成 include/secrets.h（未设置时生成空凭据，仍可编译）
       - name: Generate include/secrets.h
@@ -61,7 +61,7 @@ jobs:
       - name: Build firmware
         run: pio run -e esp32-c3
 
-      # 合并为单个可从 0x0 刷写的镜像（优先使用 PlatformIO 自带的 esptool v4）
+      # 合并为单个可从 0x0 刷写的镜像（使用上面安装的 esptool v5）
       - name: Merge flash image
         run: |
           cd .pio/build/esp32-c3
@@ -74,25 +74,12 @@ jobs:
           fi
           ls -l
 
-          ESPTOOL_PY="$(find "$HOME/.platformio/packages/tool-esptoolpy" -name esptool.py -print -quit)"
-          echo "esptool: ${ESPTOOL_PY:-python -m esptool}"
-
-          if [ -n "$ESPTOOL_PY" ]; then
-            python "$ESPTOOL_PY" --chip esp32c3 merge_bin -o merged.bin \
-              --flash_mode dio --flash_freq 80m --flash_size 4MB \
-              0x0 bootloader.bin \
-              0x8000 partitions.bin \
-              0xe000 boot_app0.bin \
-              0x10000 firmware.bin
-          else
-            python -m esptool --chip esp32c3 merge-bin -o merged.bin \
-              --flash-mode dio --flash-freq 80m --flash-size 4MB \
-              0x0 bootloader.bin \
-              0x8000 partitions.bin \
-              0xe000 boot_app0.bin \
-              0x10000 firmware.bin
-          fi
-
+          python -m esptool --chip esp32c3 merge-bin -o merged.bin \
+            --flash-mode dio --flash-freq 80m --flash-size 4MB \
+            0x0 bootloader.bin \
+            0x8000 partitions.bin \
+            0xe000 boot_app0.bin \
+            0x10000 firmware.bin
           ls -l merged.bin
 
       - name: Prepare release files
