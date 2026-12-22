@@ -51,7 +51,7 @@
 #define OLED_OFF_Y          24
 #define OLED_W              72
 #define OLED_H              40
-#define OLED_NIGHT_START    22    /* 本地时间，含起始小时 */
+#define OLED_NIGHT_START    21    /* 本地时间，含起始小时 */
 #define OLED_NIGHT_END      7     /* 不含结束小时，起止相同则关闭调光 */
 #define OLED_DAY_CONTRAST   0xCF  /* SSD1306 对比度，范围 0..255 */
 #define OLED_NIGHT_CONTRAST 0x10

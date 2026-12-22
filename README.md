@@ -152,7 +152,7 @@ pwsh -File tools\flash.ps1 -Full
 
 ## OLED 显示
 
-设备完成对时后，OLED 每天按北京时间 22:00 至次日 07:00 自动降低亮度。开机未对时时使用屏幕默认亮度。可在 `include/config.h` 调整 `OLED_NIGHT_START`、`OLED_NIGHT_END` 和日夜对比度，起止小时相同可关闭调光。手机配网页始终使用浅色。
+设备完成对时后，OLED 每天按北京时间 21:00 至次日 07:00 自动降低亮度。开机未对时时使用屏幕默认亮度。可在 `include/config.h` 调整 `OLED_NIGHT_START`、`OLED_NIGHT_END` 和日夜对比度，起止小时相同可关闭调光。手机配网页始终使用浅色。
 
 - 开机显示 BPC 发射塔和频率。连接时显示网络名和本次尝试的剩余秒数。过长的名称会缩小或省略，非 ASCII 名称用 `WI-FI` 代替。
 - 连接失败时显示简短原因和可用的断开码，例如 `AUTH T/O` 和 `CODE 2` 表示认证超时。未对时且离线时，`BOOT 2s: AP` 提示长按 BOOT 进入配网。
