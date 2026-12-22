@@ -195,15 +195,18 @@ static void updateContrast(int minute)
     const int target = settings.contrast(minute);
     static int applied = -1;
     if (target != applied) {
-        // 低档采用 72×40 面板的 0x22，逐步增加第二阶段预充电时间。
-        const int precharge = 0x22 + ((target * 8 / 255) << 4);
+        // 满档恢复 NONAME 初始化参数。退出满档时也要恢复 VCOMH0。
+        const bool full = target == 255;
+        const int precharge = full ? 0xF1 : 0x22 + ((target * 8 / 255) << 4);
+        const int vcomh = full ? 0x40 : 0x00;
         u8g2.sendF("ca", 0xD9, precharge);
+        u8g2.sendF("ca", 0xDB, vcomh);
         u8g2.setContrast(target);
         applied = target;
         const bool night = settings.isNight(minute);
-        Serial.printf("[oled] %s level=%u%% contrast=%d precharge=0x%02X\n",
+        Serial.printf("[oled] %s level=%u%% contrast=%d precharge=0x%02X vcomh=0x%02X\n",
                       night ? "night" : "day", (unsigned)(night ? settings.night : settings.day),
-                      target, precharge);
+                      target, precharge, vcomh);
     }
 }
 
