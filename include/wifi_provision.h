@@ -19,7 +19,7 @@ void wifiProvisionSetDisplay(ProvisionDisplayFn fn);
 int  wifiProvisionCount();
 int  wifiProvisionLoadList(String ssids[], String passes[], int maxN);
 bool wifiProvisionAdd(const String& ssid, const String& pass);   /* 添加/更新一组 */
-void wifiProvisionClear();                                       /* 清除全部 */
+bool wifiProvisionSkipBuiltin();                                 /* 用户已删除内置网络 */
 
 /* 启动时注册一次事件日志。所有连接尝试都由应用调度。 */
 void wifiProvisionInit();

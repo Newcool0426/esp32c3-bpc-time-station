@@ -257,9 +257,25 @@ static void provisionDisplay(WifiScreen page, const char* detail, const char* fo
     }
 }
 
+// 复用对时后的本地时间。只在切换亮度时发送 I2C 命令。
+static void updateContrast(int hour)
+{
+    constexpr int start = OLED_NIGHT_START, end = OLED_NIGHT_END;
+    static_assert(start >= 0 && start < 24 && end >= 0 && end < 24, "Invalid night hours");
+    const bool night = start > end ? (hour >= start || hour < end)
+                                  : (hour >= start && hour < end);
+    const int target = night ? OLED_NIGHT_CONTRAST : OLED_DAY_CONTRAST;
+    static int applied = -1;
+    if (target != applied) {
+        u8g2.setContrast(target);
+        applied = target;
+    }
+}
+
 /* 24 像素高的实心数字。底栏独立显示秒数，主时钟保持固定。 */
 static void renderClock(const struct tm* t)
 {
+    updateContrast(t->tm_hour);
     static const char* const days[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
     char hours[3], minutes[3], date[6], sec[3];
     strftime(hours, sizeof(hours), "%H", t);
@@ -377,7 +393,9 @@ void setup()
         int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
         int i = 0;
         while (i < n && ss[i] != WIFI_SSID) ++i;
-        if (i == n && n < WIFI_MAX_NETS) wifiProvisionAdd(WIFI_SSID, WIFI_PASSWORD);
+        if (i == n && n < WIFI_MAX_NETS && !wifiProvisionSkipBuiltin()) {
+            wifiProvisionAdd(WIFI_SSID, WIFI_PASSWORD);
+        }
     }
 
     int wifiCount = wifiProvisionCount();

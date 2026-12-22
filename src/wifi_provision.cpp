@@ -6,6 +6,7 @@
  * 开机/断线时扫描周围网络，按信号强度自动连接已知网络。
  */
 #include "wifi_provision.h"
+#include "portal_page.h"
 #include "config.h"
 
 #include <WiFi.h>
@@ -69,6 +70,14 @@ static bool saveRaw(const String& s)
 {
     Preferences p;
     if (!p.begin(NVS_NS, false)) return false;
+    // 空字符串的 putString 返回值无法区分成功与失败。最后一组删除后移除键。
+    if (s.isEmpty()) {
+        bool ok = (!p.isKey("ssid") || p.remove("ssid")) &&
+                  (!p.isKey("pass") || p.remove("pass")) &&
+                  (!p.isKey(NVS_KEY) || p.remove(NVS_KEY));
+        p.end();
+        return ok;
+    }
     if (p.putString(NVS_KEY, s) != s.length()) {
         p.end();
         return false;
@@ -87,7 +96,6 @@ int wifiProvisionLoadList(String ssids[], String passes[], int maxN)
         int nl = raw.indexOf('\n', pos);
         String line = (nl < 0) ? raw.substring(pos) : raw.substring(pos, nl);
         pos = (nl < 0) ? raw.length() : nl + 1;
-        line.trim();
         if (line.isEmpty()) continue;
         int tab = line.indexOf('\t');
         String s = (tab < 0) ? line : line.substring(0, tab);
@@ -118,10 +126,7 @@ bool wifiProvisionAdd(const String& ssid, const String& pass)
     for (int i = 0; i < n; ++i) if (ss[i] == ssid) { idx = i; break; }
 
     if (idx < 0) {
-        if (n >= WIFI_MAX_NETS) {           /* 满了：丢弃最旧的一组 */
-            for (int i = 1; i < n; ++i) { ss[i - 1] = ss[i]; pp[i - 1] = pp[i]; }
-            --n;
-        }
+        if (n >= WIFI_MAX_NETS) return false;
         idx = n++;
     }
     ss[idx] = ssid;
@@ -139,12 +144,44 @@ bool wifiProvisionAdd(const String& ssid, const String& pass)
     return true;
 }
 
-void wifiProvisionClear()
+bool wifiProvisionSkipBuiltin()
 {
     Preferences p;
-    p.begin(NVS_NS, false);
-    p.clear();
+    if (!p.begin(NVS_NS, true)) return false;
+    bool skip = p.getString("forgotBuiltin", "") == WIFI_SSID;
     p.end();
+    return skip;
+}
+
+// 按名称查找，防止另一个页面删除网络后旧列表中的序号指向其他记录。
+static bool forgetNetwork(const String& ssid)
+{
+    if (ssid.isEmpty()) return false;
+    String raw = loadRaw();
+    int start = 0;
+    while (start < (int)raw.length()) {
+        int end = raw.indexOf('\n', start);
+        if (end < 0) end = raw.length();
+        int tab = raw.indexOf('\t', start);
+        if (tab < 0 || tab > end) tab = end;
+        String name = raw.substring(start, tab);
+        name.trim();
+        if (name == ssid) {
+            if (ssid == WIFI_SSID) {
+                Preferences p;
+                if (!p.begin(NVS_NS, false)) return false;
+                bool ok = p.putString("forgotBuiltin", ssid) == ssid.length();
+                p.end();
+                if (!ok) return false;
+            }
+            if (end < (int)raw.length()) ++end;
+            else if (start > 0) --start;
+            raw.remove(start, end - start);
+            return saveRaw(raw);
+        }
+        start = end + 1;
+    }
+    return false;
 }
 
 void wifiProvisionSetDisplay(ProvisionDisplayFn fn) { g_disp = fn; }
@@ -325,74 +362,97 @@ bool wifiProvisionConnectAny(uint32_t perNetTimeoutMs, String& outSsid, String& 
 }
 
 /* ------------------------------------------------------------- 网页 ------ */
-static String configPage()
+static void sendPage(int status, const String& html)
 {
-    String saved;
-    {
-        String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
-        int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
-        if (n == 0) saved = F("<li><small>（暂无）</small></li>");
-        for (int i = 0; i < n; ++i) saved += "<li>" + htmlEscape(ss[i]) + "</li>";
-    }
-
-    String h;
-    h.reserve(2000);
-    h += F("<!DOCTYPE html><html lang=\"zh\"><head><meta charset=\"utf-8\">");
-    h += F("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
-    h += F("<title>BPC 授时站 Wi-Fi 设置</title><style>");
-    h += F("body{font-family:-apple-system,'Segoe UI',Roboto,sans-serif;margin:24px;max-width:420px;color:#222}");
-    h += F("h2{font-size:20px;margin:0 0 6px}h3{font-size:15px;margin:22px 0 6px;color:#444}");
-    h += F("label{display:block;margin:14px 0 4px;font-size:14px;color:#444}");
-    h += F("input{width:100%;padding:10px;font-size:16px;box-sizing:border-box;border:1px solid #ccc;border-radius:6px}");
-    h += F("button{margin-top:14px;width:100%;padding:12px;font-size:16px;background:#0a8f6a;color:#fff;border:0;border-radius:6px}");
-    h += F("button.grey{background:#888}ul{padding-left:20px;color:#333}");
-    h += F("small{color:#666}</style></head><body>");
-    h += F("<h2>BPC 授时站 · Wi-Fi 设置</h2>");
-    h += F("<p><small>可保存多组 Wi-Fi；开机/断线时自动连接范围内信号最好的一组。</small></p>");
-    h += F("<h3>已保存的网络</h3><ul>");
-    h += saved;
-    h += F("</ul>");
-    h += F("<form action=\"/clear\" method=\"POST\"><button class=\"grey\" type=\"submit\">清除全部</button></form>");
-    h += F("<h3>添加 / 更新网络</h3>");
-    h += F("<form action=\"/save\" method=\"POST\">");
-    h += F("<label>Wi-Fi 名称 (SSID)</label>");
-    h += F("<input name=\"ssid\" list=\"nets\" required autocomplete=\"off\" placeholder=\"SSID\">");
-    h += F("<datalist id=\"nets\">");
-    h += g_options;
-    h += F("</datalist>");
-    h += F("<label>密码</label>");
-    h += F("<input name=\"pass\" type=\"password\" placeholder=\"Wi-Fi 密码\">");
-    h += F("<button type=\"submit\">连接成功后保存</button>");
-    h += F("</form></body></html>");
-    return h;
+    g_server->sendHeader("Cache-Control", "no-store");
+    g_server->send(status, "text/html; charset=utf-8", html);
 }
 
-static void handleRoot()  { g_server->send(200, "text/html", configPage()); }
+static void handleRoot()
+{
+    String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
+    int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
+    String h;
+    h.reserve(sizeof(portal::head) + sizeof(portal::form) + sizeof(portal::controls)
+              + g_options.length() + n * (sizeof(portal::network) + sizeof(portal::removeForm) + sizeof(portal::confirm) + 96) + 768);
+    h += portal::head;
+    h += portal::form;
+    h += g_options;
+    h += portal::controls;
+    h += String(n);
+    h += F(" / ");
+    h += String(WIFI_MAX_NETS);
+    h += F("</small></div>");
+    if (n) {
+        h += F("<ul>");
+        for (int i = 0; i < n; ++i) {
+            h += portal::network;
+            String name = htmlEscape(ss[i]);
+            h += name;
+            h += portal::removeForm;
+            h += name;
+            h += portal::confirm;
+        }
+        h += F("</ul>");
+        if (n == WIFI_MAX_NETS) h += F("<p>列表已满。请先删除一个网络，或更新已有网络的密码。</p>");
+    } else {
+        h += F("<p>还没有保存的网络。</p>");
+    }
+    h += portal::end;
+    sendPage(200, h);
+}
+
+static void messagePage(int status, const char* title, const char* body, bool back = true)
+{
+    String h;
+    h.reserve(sizeof(portal::head) + 512);
+    h += portal::head;
+    h += F("<h2>");
+    h += title;
+    h += F("</h2><p>");
+    h += body;
+    h += F("</p>");
+    if (back) h += F("<a href=\"/\">返回 Wi-Fi 设置</a>");
+    h += portal::end;
+    sendPage(status, h);
+}
 
 static void handleSave()
 {
     g_newSsid = g_server->arg("ssid");
     g_newPass = g_server->arg("pass");
     g_newSsid.trim();
-
-    if (g_newSsid.isEmpty()) {
-        g_server->send(400, "text/html", F("<meta charset=\"utf-8\"><h3>SSID 不能为空</h3><a href=\"/\">返回</a>"));
+    if (g_newSsid.isEmpty() || g_newSsid.length() > 32) {
+        messagePage(400, "请检查网络名称", "Wi-Fi 名称不能为空，最长为 32 字节。");
         return;
     }
-
+    String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
+    int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
+    if (n == WIFI_MAX_NETS) {
+        int i = 0;
+        while (i < n && ss[i] != g_newSsid) ++i;
+        if (i == n) {
+            messagePage(409, "网络列表已满", "请先删除一个不再使用的网络，再添加新网络。");
+            return;
+        }
+    }
     g_configured = true;
-
-    g_server->send(200, "text/html", F("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                                       "<h3>正在连接 Wi-Fi</h3><p>连接成功后才会保存。若连接失败，请重新连接配网热点并重试。</p>"));
+    messagePage(200, "正在连接 Wi-Fi", "配网热点将暂时关闭。请查看授时站屏幕，连接成功后会自动保存。若连接失败，请重新加入配网热点，再试一次。", false);
     Serial.printf("Provisioned: SSID=\"%s\"\n", g_newSsid.c_str());
 }
 
-static void handleClear()
+static void handleForget()
 {
-    wifiProvisionClear();
-    g_server->send(200, "text/html", F("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                                       "<h3>已清除全部 Wi-Fi</h3><a href=\"/\">返回</a>"));
-    Serial.println("Provisioned: cleared all WiFi");
+    if (g_server->arg("confirm") != "yes" || !g_server->arg("ssid").length()) {
+        messagePage(400, "未选择网络", "请在网络列表中确认要删除的 Wi-Fi。");
+        return;
+    }
+    if (!forgetNetwork(g_server->arg("ssid"))) {
+        messagePage(409, "未能删除网络", "请刷新列表，确认该网络仍然存在。");
+        return;
+    }
+    g_server->sendHeader("Location", "/");
+    g_server->send(303, "text/plain", "");
 }
 
 /* ------------------------------------------------------------- 配网热点 -- */
@@ -414,7 +474,7 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
             if (s.isEmpty()) continue;
             g_options += F("<option value=\"");
             g_options += htmlEscape(s);
-            g_options += F("\">");
+            g_options += F("\"></option>");
         }
     }
     WiFi.scanDelete();
@@ -436,7 +496,7 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
     g_dns->start(53, "*", ip);
     g_server->on("/", HTTP_GET, handleRoot);
     g_server->on("/save", HTTP_POST, handleSave);
-    g_server->on("/clear", HTTP_POST, handleClear);
+    g_server->on("/forget", HTTP_POST, handleForget);
     g_server->onNotFound(handleRoot);       /* 捕获门户探测请求 */
     g_server->begin();
 
