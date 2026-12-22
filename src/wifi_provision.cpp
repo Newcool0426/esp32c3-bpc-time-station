@@ -10,6 +10,7 @@
 
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <atomic>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
@@ -23,9 +24,9 @@ static String      g_newSsid;
 static String      g_newPass;
 static String      g_options;      /* 扫描得到的 <option> 列表 */
 
-static void show(const char* a, const char* b, const char* c)
+static void show(WifiScreen page, const char* detail, const char* footer)
 {
-    if (g_disp) g_disp(a, b, c);
+    if (g_disp) g_disp(page, detail, footer);
 }
 
 static String htmlEscape(const String& in)
@@ -173,6 +174,25 @@ static const char* disconnectReason(unsigned reason)
     }
 }
 
+// Wi-Fi 事件在独立任务中回调。只传递原因码，不在回调中操作 OLED。
+static std::atomic<unsigned> lastReason{0};
+
+static void showFailure(unsigned reason)
+{
+    const char* title = "TIMEOUT";
+    switch (reason) {
+        case WIFI_REASON_NO_AP_FOUND: title = "NO AP"; break;
+        case WIFI_REASON_AUTH_EXPIRE: title = "AUTH T/O"; break;
+        case WIFI_REASON_AUTH_FAIL: title = "AUTH FAIL"; break;
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+        case WIFI_REASON_HANDSHAKE_TIMEOUT: title = "HANDSHAKE"; break;
+        default: if (reason) title = "LINK ERROR"; break;
+    }
+    char code[16];
+    snprintf(code, sizeof(code), "CODE %u", reason);
+    show(WifiScreen::Failed, title, reason ? code : "NO RESPONSE");
+}
+
 void wifiProvisionInit()
 {
     WiFi.persistent(false);
@@ -180,11 +200,14 @@ void wifiProvisionInit()
     WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
         switch (event) {
             case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+                lastReason = 0;
                 Serial.printf("[wifi] associated channel=%u, waiting for IP\n",
                               (unsigned)info.wifi_sta_connected.channel);
                 break;
             case ARDUINO_EVENT_WIFI_STA_DISCONNECTED: {
                 unsigned reason = info.wifi_sta_disconnected.reason;
+                // 本机主动结束尝试产生的离开事件不能覆盖实际失败原因。
+                if (reason != WIFI_REASON_ASSOC_LEAVE && reason != 36) lastReason = reason;
                 Serial.printf("[wifi] disconnected reason=%u (%s)\n",
                               reason, disconnectReason(reason));
                 break;
@@ -213,6 +236,7 @@ bool wifiProvisionStart(const String& ssid, const String& pass)
         Serial.printf("[wifi] disconnect error=0x%x (%s)\n", (unsigned)err, esp_err_to_name(err));
         return false;
     }
+    lastReason = 0;
     wl_status_t status = WiFi.begin(ssid.c_str(), pass.c_str());
     Serial.printf("[wifi] begin status=%d\n", (int)status);
     return status != WL_CONNECT_FAILED;
@@ -222,30 +246,41 @@ bool wifiProvisionConnect(const String& ssid, const String& pass, uint32_t timeo
 {
     Serial.printf("WiFi connect -> \"%s\"\n", ssid.c_str());
 
-    if (!wifiProvisionStart(ssid, pass)) return false;
+    if (!wifiProvisionStart(ssid, pass)) {
+        show(WifiScreen::Failed, "WIFI INIT", "START ERROR");
+        return false;
+    }
 
     uint32_t start = millis();
     uint32_t lastDisp = 0;
-    char shortSsid[18];
-    snprintf(shortSsid, sizeof(shortSsid), "%.15s", ssid.c_str());
+    // 内置西文字库不能显示 UTF-8 网络名，避免在屏幕上显示乱码。
+    bool printable = true;
+    for (size_t i = 0; i < ssid.length(); ++i) {
+        if (ssid[i] < 32 || ssid[i] > 126) printable = false;
+    }
 
     while (millis() - start < timeoutMs) {
         if (WiFi.status() == WL_CONNECTED) {
-            show("WiFi OK", WiFi.localIP().toString().c_str(), "NTP ...");
+            show(WifiScreen::Online, "ONLINE", WiFi.localIP().toString().c_str());
             Serial.printf("WiFi connected, IP = %s\n", WiFi.localIP().toString().c_str());
             return true;
         }
-        if (millis() - lastDisp > 400) {
+        if (!lastDisp || millis() - lastDisp >= 400) {
             lastDisp = millis();
-            show("Connecting", shortSsid, "...");
+            uint32_t elapsed = lastDisp - start;
+            unsigned seconds = elapsed < timeoutMs ? (timeoutMs - elapsed + 999) / 1000 : 0;
+            char countdown[16];
+            snprintf(countdown, sizeof(countdown), "%us LEFT", seconds);
+            show(WifiScreen::Connecting, printable ? ssid.c_str() : "WI-FI", countdown);
         }
         delay(50);
     }
 
     Serial.printf("[wifi] timeout after %lu ms, status=%d\n",
                   (unsigned long)timeoutMs, (int)WiFi.status());
+    unsigned reason = lastReason.load();
     esp_wifi_disconnect();
-    show("WiFi", "failed", shortSsid);
+    showFailure(reason);
     Serial.printf("WiFi connect to \"%s\" failed\n", ssid.c_str());
     return false;
 }
@@ -423,7 +458,7 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
 
         if (millis() - lastDisp >= 60) {
             lastDisp = millis();
-            show("AP", ap, ipText.c_str());
+            show(WifiScreen::Portal, ap, ipText.c_str());
         }
         if (millis() - lastLog > 3000) {
             lastLog = millis();

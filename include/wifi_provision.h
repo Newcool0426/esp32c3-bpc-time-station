@@ -7,8 +7,9 @@
 #pragma once
 #include <Arduino.h>
 
-/* 配网/连接过程中用于刷新屏幕的回调（三行文本） */
-typedef void (*ProvisionDisplayFn)(const char* line1, const char* line2, const char* line3);
+// 事件回调同步执行，detail 和 footer 仅在回调内有效。
+enum class WifiScreen { Portal, Connecting, Online, Failed };
+using ProvisionDisplayFn = void (*)(WifiScreen page, const char* detail, const char* footer);
 
 void wifiProvisionSetDisplay(ProvisionDisplayFn fn);
 

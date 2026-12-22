@@ -82,7 +82,6 @@ static void maintainNet(uint32_t nowMs);
 static void maintainButton(uint32_t nowMs);
 static void signalTick();
 static void updateLed(uint32_t nowMs);
-static void provisionDisplay(const char* l1, const char* l2, const char* l3);
 static void cyclePulseDuty();
 
 /* ---------------------------------------------------------------- LED ---- */
@@ -186,28 +185,57 @@ static void drawPortal(const char* ap, const char* ip, uint32_t elapsed)
     u8g2.sendBuffer();
 }
 
-static const char* statusLine()
-{
-    if (!wifiUp)    return "WiFi ...";
-    if (!timeValid) return "NTP ...";
-    return "SYNC OK";
-}
+// 11×9 单色符号，逐行从高位到低位绘制。
+static const uint16_t wifiIcon[]  = {0x0f8,0x306,0x401,0x0f8,0x104,0,0x070,0,0x020};
+static const uint16_t checkIcon[] = {0,0x001,0x003,0x006,0x40c,0x618,0x330,0x1e0,0x0c0};
+static const uint16_t failIcon[]  = {0x104,0x18c,0x0d8,0x070,0x020,0x070,0x0d8,0x18c,0x104};
+static const uint16_t syncIcon[]  = {0x070,0x18c,0x124,0x222,0x232,0x20a,0x104,0x18c,0x070};
 
-/* 通用三行状态页 */
-static void drawStatusScreen(const char* top, const char* mid, const char* bottom)
+static void drawStatusScreen(const uint16_t (&icon)[9], const char* label,
+                             const char* mainText, const char* footer)
 {
     u8g2.clearBuffer();
-    u8g2.setFont(u8g2_font_4x6_tr);
-    centerStr(OLED_OFF_Y + 6, top);
+    u8g2.setFont(u8g2_font_5x8_tr);
+    int x = OLED_OFF_X + (OLED_W - 15 - (int)u8g2.getStrWidth(label)) / 2;
+    for (int row = 0; row < 9; ++row)
+        for (int col = 0; col < 11; ++col)
+            if (icon[row] & (0x400 >> col)) u8g2.drawPixel(x + col, OLED_OFF_Y + row);
+    u8g2.drawStr(x + 15, OLED_OFF_Y + 8, label);
     u8g2.setFont(u8g2_font_7x13B_tr);
-    centerStr(OLED_OFF_Y + 24, mid);
-    u8g2.setFont(u8g2_font_4x6_tr);
-    centerStr(OLED_OFF_Y + 38, bottom);
+    centerStr(OLED_OFF_Y + 24, mainText);
+    u8g2.drawHLine(OLED_OFF_X + 2, OLED_OFF_Y + 28, OLED_W - 4);
+    u8g2.setFont(u8g2_font_6x10_tr);
+    centerStr(OLED_OFF_Y + 38, footer);
     u8g2.sendBuffer();
 }
 
-/* 配网/连接过程中的屏幕刷新（同时闪烁 LED 提示） */
-static void provisionDisplay(const char* l1, const char* l2, const char* l3)
+static void drawBoot()
+{
+    u8g2.clearBuffer();
+    // 对称电波和发射塔，右侧留给台名。
+    const int x = OLED_OFF_X + 17, y = OLED_OFF_Y + 12;
+    for (int side : {-1, 1}) {
+        for (int radius : {6, 10}) {
+            int edge = x + side * radius;
+            int dy = radius / 2;
+            u8g2.drawVLine(edge, y - dy, 2 * dy + 1);
+            u8g2.drawLine(edge, y - dy, edge - side * 3, y - dy - 3);
+            u8g2.drawLine(edge, y + dy, edge - side * 3, y + dy + 3);
+        }
+        u8g2.drawLine(x, y + 2, x + side * 4, y + 12);
+    }
+    u8g2.drawHLine(x - 2, y + 9, 5);
+    u8g2.drawDisc(x, y, 2);
+    u8g2.setFont(u8g2_font_10x20_tr);
+    u8g2.drawStr(OLED_OFF_X + 35, OLED_OFF_Y + 21, "BPC");
+    u8g2.setFont(u8g2_font_6x10_tr);
+    centerStr(OLED_OFF_Y + 38, "68.5 kHz");
+    u8g2.drawHLine(OLED_OFF_X + 1, OLED_OFF_Y + 34, 8);
+    u8g2.drawHLine(OLED_OFF_X + 63, OLED_OFF_Y + 34, 8);
+    u8g2.sendBuffer();
+}
+
+static void provisionDisplay(WifiScreen page, const char* detail, const char* footer)
 {
     static uint32_t nextToggle = 0;
     static bool     state      = false;
@@ -219,13 +247,13 @@ static void provisionDisplay(const char* l1, const char* l2, const char* l3)
     }
     static bool inPortal = false;
     static uint32_t started;
-    if (strcmp(l1, "AP") == 0) {
-        if (!inPortal) started = nowMs;
-        inPortal = true;
-        drawPortal(l2, l3, nowMs - started);
-    } else {
-        inPortal = false;
-        drawStatusScreen(l1, l2, l3);
+    if (page == WifiScreen::Portal && !inPortal) started = nowMs;
+    inPortal = page == WifiScreen::Portal;
+    switch (page) {
+        case WifiScreen::Portal: drawPortal(detail, footer, nowMs - started); break;
+        case WifiScreen::Connecting: drawStatusScreen(wifiIcon, "CONNECT", detail, footer); break;
+        case WifiScreen::Online: drawStatusScreen(checkIcon, "WI-FI", detail, footer); break;
+        case WifiScreen::Failed: drawStatusScreen(failIcon, "FAILED", detail, footer); break;
     }
 }
 
@@ -247,8 +275,11 @@ static void renderClock(const struct tm* t)
     u8g2.drawRBox(OLED_OFF_X + 34, OLED_OFF_Y + 6, 4, 4, 1);
     u8g2.drawRBox(OLED_OFF_X + 34, OLED_OFF_Y + 15, 4, 4, 1);
     if (g_toast[0] && (int32_t)(millis() - g_toastUntil) < 0) {
+        u8g2.drawRBox(OLED_OFF_X + 6, OLED_OFF_Y + 27, 60, 13, 3);
+        u8g2.setDrawColor(0);
         u8g2.setFont(u8g2_font_6x10_tr);
-        centerStr(OLED_OFF_Y + 38, g_toast);
+        centerStr(OLED_OFF_Y + 37, g_toast);
+        u8g2.setDrawColor(1);
     } else {
         u8g2.setFont(u8g2_font_6x10_tr);
         u8g2.drawStr(OLED_OFF_X + 1, OLED_OFF_Y + 37, date);
@@ -277,6 +308,11 @@ static void cyclePulseDuty()
     g_toastUntil = millis() + 3000;
     Serial.printf("pulse duty -> %d (0=full off)\n", (int)g_pulseDuty);
 
+    if (!timeValid) {
+        drawStatusScreen(checkIcon, "SAVED", g_toast, "PULSE DUTY");
+        lastStatus = -1;
+        return;
+    }
     struct timeval tv;
     gettimeofday(&tv, nullptr);
     struct tm t;
@@ -307,7 +343,7 @@ void setup()
     u8g2.setFontMode(1);
     u8g2.setFontPosBaseline();
     Serial.println("[init] oled: first draw...");
-    drawStatusScreen("ESP32-C3", "BPC TX", "68.5 kHz");
+    drawBoot();
     Serial.println("[init] oled: ready");
 
     /* 载波：先静默，等时间有效后再开启 */
@@ -367,6 +403,7 @@ void setup()
                 continue;
             }
             if (!wifiProvisionAdd(s, p)) {
+                drawStatusScreen(failIcon, "FAILED", "SAVE ERROR", "RETRY");
                 Serial.println("[portal] save failed, reopening AP");
                 continue;
             }
@@ -408,10 +445,11 @@ void loop()
     if (nowMs - lastHouseMs >= 300) {
         lastHouseMs = nowMs;
         int st = !wifiUp ? 0 : (timeValid ? 2 : 1);
-        if (st != lastStatus) {
+        if (st != lastStatus && (timeValid || !g_toast[0] || (int32_t)(nowMs - g_toastUntil) >= 0)) {
             lastStatus = st;
             if (!timeValid) {
-                drawStatusScreen("ESP32-C3", "BPC TX", statusLine());
+                if (wifiUp) drawStatusScreen(syncIcon, "TIME SYNC", "NTP", WiFi.localIP().toString().c_str());
+                else drawStatusScreen(wifiIcon, "OFFLINE", "RETRYING", "BOOT 2s: AP");
             }
         }
     }
