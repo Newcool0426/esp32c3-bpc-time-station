@@ -9,6 +9,7 @@
 #include "config.h"
 
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
@@ -148,15 +149,80 @@ void wifiProvisionClear()
 void wifiProvisionSetDisplay(ProvisionDisplayFn fn) { g_disp = fn; }
 
 /* ------------------------------------------------------------- 连接 ------ */
+static const char* disconnectReason(unsigned reason)
+{
+    switch (reason) {
+        case WIFI_REASON_UNSPECIFIED: return "UNSPECIFIED";
+        case WIFI_REASON_AUTH_EXPIRE: return "AUTH_EXPIRE";
+        case WIFI_REASON_AUTH_LEAVE: return "AUTH_LEAVE";
+        case WIFI_REASON_ASSOC_EXPIRE: return "ASSOC_EXPIRE";
+        case WIFI_REASON_ASSOC_LEAVE: return "ASSOC_LEAVE";
+        case WIFI_REASON_ASSOC_TOOMANY: return "ASSOC_TOOMANY";
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "4WAY_HANDSHAKE_TIMEOUT";
+        case WIFI_REASON_GROUP_KEY_UPDATE_TIMEOUT: return "GROUP_KEY_UPDATE_TIMEOUT";
+        case WIFI_REASON_BEACON_TIMEOUT: return "BEACON_TIMEOUT";
+        case WIFI_REASON_NO_AP_FOUND: return "NO_AP_FOUND";
+        case WIFI_REASON_AUTH_FAIL: return "AUTH_FAIL";
+        case WIFI_REASON_ASSOC_FAIL: return "ASSOC_FAIL";
+        case WIFI_REASON_HANDSHAKE_TIMEOUT: return "HANDSHAKE_TIMEOUT";
+        case WIFI_REASON_CONNECTION_FAIL: return "CONNECTION_FAIL";
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY: return "NO_AP_FOUND_W_COMPATIBLE_SECURITY";
+        case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD: return "NO_AP_FOUND_IN_AUTHMODE_THRESHOLD";
+        case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return "NO_AP_FOUND_IN_RSSI_THRESHOLD";
+        default: return "OTHER";
+    }
+}
+
+void wifiProvisionInit()
+{
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
+    WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+        switch (event) {
+            case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+                Serial.printf("[wifi] associated channel=%u, waiting for IP\n",
+                              (unsigned)info.wifi_sta_connected.channel);
+                break;
+            case ARDUINO_EVENT_WIFI_STA_DISCONNECTED: {
+                unsigned reason = info.wifi_sta_disconnected.reason;
+                Serial.printf("[wifi] disconnected reason=%u (%s)\n",
+                              reason, disconnectReason(reason));
+                break;
+            }
+            case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+                Serial.println("[wifi] got IP");
+                break;
+            case ARDUINO_EVENT_WIFI_STA_LOST_IP:
+                Serial.println("[wifi] lost IP");
+                break;
+            default: break;
+        }
+    });
+}
+
+bool wifiProvisionStart(const String& ssid, const String& pass)
+{
+    if (!WiFi.mode(WIFI_STA)) {
+        Serial.println("[wifi] STA mode failed");
+        return false;
+    }
+    WiFi.setSleep(false);
+    // 即使还没关联，驱动也可能正在连接。先取消上一次尝试，再设置新凭据。
+    esp_err_t err = esp_wifi_disconnect();
+    if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_CONNECT) {
+        Serial.printf("[wifi] disconnect error=0x%x (%s)\n", (unsigned)err, esp_err_to_name(err));
+        return false;
+    }
+    wl_status_t status = WiFi.begin(ssid.c_str(), pass.c_str());
+    Serial.printf("[wifi] begin status=%d\n", (int)status);
+    return status != WL_CONNECT_FAILED;
+}
+
 bool wifiProvisionConnect(const String& ssid, const String& pass, uint32_t timeoutMs)
 {
     Serial.printf("WiFi connect -> \"%s\"\n", ssid.c_str());
 
-    WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false);
-    WiFi.setAutoReconnect(true);
-    WiFi.persistent(false);
-    WiFi.begin(ssid.c_str(), pass.c_str());
+    if (!wifiProvisionStart(ssid, pass)) return false;
 
     uint32_t start = millis();
     uint32_t lastDisp = 0;
@@ -176,6 +242,9 @@ bool wifiProvisionConnect(const String& ssid, const String& pass, uint32_t timeo
         delay(50);
     }
 
+    Serial.printf("[wifi] timeout after %lu ms, status=%d\n",
+                  (unsigned long)timeoutMs, (int)WiFi.status());
+    esp_wifi_disconnect();
     show("WiFi", "failed", shortSsid);
     Serial.printf("WiFi connect to \"%s\" failed\n", ssid.c_str());
     return false;
@@ -300,7 +369,6 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
 
     /* 先扫描可用网络，供页面下拉选择 */
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(false);
     WiFi.disconnect();
     delay(50);
     int n = WiFi.scanNetworks();

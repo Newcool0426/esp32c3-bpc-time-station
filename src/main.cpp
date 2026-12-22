@@ -362,6 +362,7 @@ void setup()
     }
 
     /* Wi-Fi 配网 */
+    wifiProvisionInit();
     wifiProvisionSetDisplay(provisionDisplay);
     Serial.println("[init] starting Wi-Fi provisioning");
 
@@ -495,17 +496,14 @@ static void maintainNet(uint32_t nowMs)
     } else {
         wifiUp = false;
         /* 断线：非阻塞地轮换尝试已保存的网络（不扫描，避免打断授时 BPC） */
-        if ((st == WL_DISCONNECTED || st == WL_CONNECT_FAILED ||
-             st == WL_NO_SSID_AVAIL) &&
-            (uint32_t)(nowMs - lastWifiTry) > 12000) {
+        if ((uint32_t)(nowMs - lastWifiTry) >= 12000) {
             lastWifiTry = nowMs;
             String ss[WIFI_MAX_NETS], pp[WIFI_MAX_NETS];
             int n = wifiProvisionLoadList(ss, pp, WIFI_MAX_NETS);
             if (n > 0) {
                 if (g_wifiRotate >= n) g_wifiRotate = 0;
                 Serial.printf("WiFi reconnect: try \"%s\"\n", ss[g_wifiRotate].c_str());
-                WiFi.mode(WIFI_STA);
-                WiFi.begin(ss[g_wifiRotate].c_str(), pp[g_wifiRotate].c_str());
+                wifiProvisionStart(ss[g_wifiRotate], pp[g_wifiRotate]);
                 g_wifiRotate = (uint8_t)((g_wifiRotate + 1) % n);
             }
         }

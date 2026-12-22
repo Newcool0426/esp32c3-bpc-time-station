@@ -20,6 +20,10 @@ int  wifiProvisionLoadList(String ssids[], String passes[], int maxN);
 bool wifiProvisionAdd(const String& ssid, const String& pass);   /* 添加/更新一组 */
 void wifiProvisionClear();                                       /* 清除全部 */
 
+/* 启动时注册一次事件日志。所有连接尝试都由应用调度。 */
+void wifiProvisionInit();
+bool wifiProvisionStart(const String& ssid, const String& pass);
+
 /* 阻塞式连接指定网络，返回是否成功 */
 bool wifiProvisionConnect(const String& ssid, const String& pass, uint32_t timeoutMs);
 
