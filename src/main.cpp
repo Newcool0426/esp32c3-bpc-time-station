@@ -32,6 +32,7 @@
 #include "config.h"
 #include "bpc.h"
 #include "wifi_provision.h"
+#include "display_settings.h"
 
 /* ---------------------------------------------------------------- OLED --- */
 /* 使用软件 I2C（bit-bang），避免 ESP32-C3 新版 I2C 驱动在 begin() 中卡死。
@@ -88,6 +89,7 @@ static void cyclePulseDuty();
 /* 普通 GPIO 驱动（不再占用 LEDC，避免与载波通道共用定时器） */
 static inline void ledWrite(bool on)
 {
+    on = on && displaySettings().led;
 #if LED_ACTIVE_LOW
     digitalWrite(LED_PIN, on ? LOW : HIGH);
 #else
@@ -185,6 +187,17 @@ static void drawPortal(const char* ap, const char* ip, uint32_t elapsed)
     u8g2.sendBuffer();
 }
 
+// 只有主循环操作屏幕，网页任务仅发布新设置。
+static void updateContrast(int minute)
+{
+    const int target = displaySettings().contrast(minute);
+    static int applied = -1;
+    if (target != applied) {
+        u8g2.setContrast(target);
+        applied = target;
+    }
+}
+
 // 11×9 单色符号，逐行从高位到低位绘制。
 static const uint16_t wifiIcon[]  = {0x0f8,0x306,0x401,0x0f8,0x104,0,0x070,0,0x020};
 static const uint16_t checkIcon[] = {0,0x001,0x003,0x006,0x40c,0x618,0x330,0x1e0,0x0c0};
@@ -247,6 +260,7 @@ static void provisionDisplay(WifiScreen page, const char* detail, const char* fo
     }
     static bool inPortal = false;
     static uint32_t started;
+    updateContrast(-1);
     if (page == WifiScreen::Portal && !inPortal) started = nowMs;
     inPortal = page == WifiScreen::Portal;
     switch (page) {
@@ -257,25 +271,10 @@ static void provisionDisplay(WifiScreen page, const char* detail, const char* fo
     }
 }
 
-// 复用对时后的本地时间。只在切换亮度时发送 I2C 命令。
-static void updateContrast(int hour)
-{
-    constexpr int start = OLED_NIGHT_START, end = OLED_NIGHT_END;
-    static_assert(start >= 0 && start < 24 && end >= 0 && end < 24, "Invalid night hours");
-    const bool night = start > end ? (hour >= start || hour < end)
-                                  : (hour >= start && hour < end);
-    const int target = night ? OLED_NIGHT_CONTRAST : OLED_DAY_CONTRAST;
-    static int applied = -1;
-    if (target != applied) {
-        u8g2.setContrast(target);
-        applied = target;
-    }
-}
-
 /* 24 像素高的实心数字。底栏独立显示秒数，主时钟保持固定。 */
 static void renderClock(const struct tm* t)
 {
-    updateContrast(t->tm_hour);
+    updateContrast(t->tm_hour * 60 + t->tm_min);
     static const char* const days[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
     char hours[3], minutes[3], date[6], sec[3];
     strftime(hours, sizeof(hours), "%H", t);
@@ -291,9 +290,9 @@ static void renderClock(const struct tm* t)
     u8g2.drawRBox(OLED_OFF_X + 34, OLED_OFF_Y + 6, 4, 4, 1);
     u8g2.drawRBox(OLED_OFF_X + 34, OLED_OFF_Y + 15, 4, 4, 1);
     if (g_toast[0] && (int32_t)(millis() - g_toastUntil) < 0) {
-        u8g2.drawRBox(OLED_OFF_X + 6, OLED_OFF_Y + 27, 60, 13, 3);
+        u8g2.drawRBox(OLED_OFF_X, OLED_OFF_Y + 27, OLED_W, 13, 3);
         u8g2.setDrawColor(0);
-        u8g2.setFont(u8g2_font_6x10_tr);
+        u8g2.setFont(strlen(g_toast) > 11 ? u8g2_font_4x6_tr : u8g2_font_6x10_tr);
         centerStr(OLED_OFF_Y + 37, g_toast);
         u8g2.setDrawColor(1);
     } else {
@@ -354,7 +353,9 @@ void setup()
     /* OLED（软件 I2C，不依赖 Wire 外设） */
     Serial.printf("[init] oled: SW-I2C begin (SDA=%d,SCL=%d)...\n", OLED_SDA, OLED_SCL);
     u8g2.setI2CAddress(OLED_ADDR << 1);
+    loadDisplaySettings();
     u8g2.begin();
+    updateContrast(-1);
     u8g2.setBusClock(400000);
     u8g2.setFontMode(1);
     u8g2.setFontPosBaseline();
@@ -434,6 +435,7 @@ void setup()
     uint32_t now = millis();
     lastWifiTry = lastHouseMs = now;
     lastNtpPollMs = lastNtpForceMs = now;
+    startSettingsServer();
     Serial.println("[init] setup complete");
 }
 
@@ -462,6 +464,7 @@ void loop()
     /* 状态页刷新（仅在状态变化时） */
     if (nowMs - lastHouseMs >= 300) {
         lastHouseMs = nowMs;
+        if (!timeValid) updateContrast(-1);
         int st = !wifiUp ? 0 : (timeValid ? 2 : 1);
         if (st != lastStatus && (timeValid || !g_toast[0] || (int32_t)(nowMs - g_toastUntil) >= 0)) {
             lastStatus = st;
@@ -555,6 +558,11 @@ static void maintainButton(uint32_t nowMs)
             if (held < 600) {
                 cyclePulseDuty();
             } else if (held >= 1000) {
+                // 同时显示本机地址，方便不支持 mDNS 的手机访问。
+                if (wifiUp && timeValid) {
+                    WiFi.localIP().toString().toCharArray(g_toast, sizeof(g_toast));
+                    g_toastUntil = nowMs + 8000;
+                }
                 // 松手后再对时，避免长按配网时同时触发 NTP。
                 configTime(TZ_OFFSET_SEC, DST_OFFSET_SEC,
                            NTP_SERVER1, NTP_SERVER2, NTP_SERVER3);

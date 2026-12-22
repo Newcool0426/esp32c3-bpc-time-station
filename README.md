@@ -139,6 +139,17 @@ pwsh -File tools\flash.ps1 -Full
 
 ---
 
+## 手机调整亮度与指示灯
+
+手机与授时站连在同一局域网时，浏览器访问 [http://bpc.local/](http://bpc.local/)。如果手机不支持 mDNS，已联网对时后按住 BOOT 1 至不足 2 秒再松开。设备会重新对时，并在时钟底部显示本机 IP 约 8 秒。用浏览器打开 `http://设备IP/` 即可。路由器需允许设备之间互访。
+
+配网热点下也可以打开 `http://192.168.4.1/settings`，或从 Wi-Fi 设置页进入“显示设置”。热点仍按原来的 5 分钟时限关闭。局域网页仅开放显示设置，不提供 Wi-Fi 凭据及增删网络功能。页面没有登录验证，同一网络中可访问设备的人都能更改显示设置，建议在可信网络使用。
+
+- 白天、夜间亮度分别可调 1% 至 100%，数值代表 OLED 对比度档位。默认 81% 和 6%，对应原来的 207 和 16。
+- 夜间时段按北京时间精确到分钟，默认 21:00 至次日 07:00。开始时刻进入夜间，结束时刻恢复白天亮度。起止时间相同则全天使用白天亮度。开机尚未对时时使用白天亮度。
+- “状态指示灯”控制 GPIO8 的蓝灯。关闭后配网、等待联网和对时期间也不闪烁。开启时沿用原有指示规则，对时后熄灭。
+- 点击“保存设置”后生效，无需重启。显示配置单独保存在 NVS，不会修改 Wi-Fi 列表。
+
 ## LED 状态含义
 
 | LED | 含义 |
@@ -152,7 +163,7 @@ pwsh -File tools\flash.ps1 -Full
 
 ## OLED 显示
 
-设备完成对时后，OLED 每天按北京时间 21:00 至次日 07:00 自动降低亮度。开机未对时时使用屏幕默认亮度。可在 `include/config.h` 调整 `OLED_NIGHT_START`、`OLED_NIGHT_END` 和日夜对比度，起止小时相同可关闭调光。手机配网页始终使用浅色。
+亮度和夜间时段可从手机调整，出厂默认值定义在 `include/config.h`。手机网页固定使用浅色。
 
 - 开机显示 BPC 发射塔和频率。连接时显示网络名和本次尝试的剩余秒数。过长的名称会缩小或省略，非 ASCII 名称用 `WI-FI` 代替。
 - 连接失败时显示简短原因和可用的断开码，例如 `AUTH T/O` 和 `CODE 2` 表示认证超时。未对时且离线时，`BOOT 2s: AP` 提示长按 BOOT 进入配网。
@@ -175,6 +186,8 @@ platformio.ini                     PlatformIO 工程（GitHub Actions 使用）
 include/config.h                   硬件与运行参数
 include/bpc.h, src/bpc.cpp         BPC 时间码编码
 include/wifi_provision.h, src/wifi_provision.cpp   热点 / 网页配网
+include/display_settings.h, src/display_settings.cpp  显示设置与局域网服务
+include/portal_page.h              配网和显示设置页面
 src/main.cpp                       主程序（Wi-Fi/NTP/OLED/LED/信号发生）
 include/secrets.example.h          Wi-Fi 凭据示例（复制为 secrets.h）
 .github/workflows/build.yml        云端编译 + 发布 Release

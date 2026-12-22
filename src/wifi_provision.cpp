@@ -7,6 +7,7 @@
  */
 #include "wifi_provision.h"
 #include "portal_page.h"
+#include "display_settings.h"
 #include "config.h"
 
 #include <WiFi.h>
@@ -497,6 +498,7 @@ bool wifiProvisionRunPortal(uint32_t timeoutMs, String& outSsid, String& outPass
     g_server->on("/", HTTP_GET, handleRoot);
     g_server->on("/save", HTTP_POST, handleSave);
     g_server->on("/forget", HTTP_POST, handleForget);
+    attachDisplayPage(*g_server, true);
     g_server->onNotFound(handleRoot);       /* 捕获门户探测请求 */
     g_server->begin();
 

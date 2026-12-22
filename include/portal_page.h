@@ -70,6 +70,7 @@ a{display:inline-block;color:var(--accent);padding:10px 0}
 )HTML";
 
 static const char form[] = R"HTML(
+<div class="row" style="margin-bottom:14px"><h2>连接网络</h2><a href="/settings">显示设置 →</a></div>
 <form action="/save" method="post">
 <div class="row"><label for="ssid">网络名称</label><button type="button" class="link" id="mode" hidden>手动输入</button></div>
 <div class="field"><input id="ssid" name="ssid" list="nets" placeholder="选择或输入 Wi-Fi 名称" required autocomplete="off" autocapitalize="none" spellcheck="false" style="padding-right:12px">
@@ -122,6 +123,65 @@ static const char network[] = R"HTML(<li><details><summary><svg viewBox="0 0 24 
 static const char removeForm[] = R"HTML(</bdi></summary>
 <form method="post" action="/forget"><input type="hidden" name="ssid" value=")HTML";
 static const char confirm[] = R"HTML("><button class="danger" name="confirm" value="yes">确认删除此网络</button></form></details></li>)HTML";
+
+static const char display[] = R"HTML(
+<style>
+output{font-size:17px;font-weight:650;color:var(--accent);font-variant-numeric:tabular-nums}
+.level{display:flex;align-items:center;gap:8px;font-size:16px}
+.level svg{width:20px;height:20px;color:var(--accent)}
+input[type=range]{display:block;accent-color:var(--accent);cursor:pointer;background:none;border:0;padding:0;margin:0 0 10px;min-height:40px}
+.times{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0 8px}
+.times label{min-width:0}
+input[type=time]{display:block;padding:0 8px;margin-top:6px;text-align:center;font-variant-numeric:tabular-nums}
+input[type=checkbox]{appearance:none;-webkit-appearance:none;margin:0;padding:0;min-height:28px;width:48px;background:#adbbbd;flex:none;border:0;border-radius:18px;cursor:pointer}
+input[type=checkbox]:before{content:"";display:block;width:22px;height:22px;border-radius:50%;margin:3px;background:white}
+input:checked{background:var(--accent)}
+input:checked:before{transform:translateX(20px)}
+#prefs{margin:0}
+#prefs article{border-top:1px solid var(--line);padding-top:16px;margin:0 0 18px}
+#prefs small{display:block;font-weight:400}
+#prefs strong{display:block;margin-bottom:3px;font-size:16px}
+[role=status],[role=alert]{background:#e6f9ef;color:var(--accent);padding:10px 12px;margin:0 0 16px;border-radius:10px}
+[role=alert]{color:var(--warn);background:#fff0ed}
+</style>
+<form id="prefs" method="post" action="/settings">
+<input type="hidden" name="token" value="@token@">
+<div class="row">
+<label class="level" for="day"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4"/></svg>白天亮度</label>
+<output for="day">@day@%</output></div>
+<input type="range" id="day" name="day" min="1" max="100" value="@day@">
+<div class="row">
+<label class="level" for="night"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M10 3a9 9 0 1 0 11 11A9 9 0 0 1 10 3Z"/></svg>夜间亮度</label>
+<output for="night">@night@%</output></div>
+<input type="range" id="night" name="night" min="1" max="100" value="@night@">
+<article>
+<div class="row"><strong>夜间时段</strong><small>北京时间</small></div>
+<div class="times">
+<label>开始时间<input type="time" required name="start" value="@start@"></label>
+<label>结束时间<input type="time" required name="end" value="@end@"></label>
+</div>
+<small id="period">可跨午夜。起止时间相同时，全天使用白天亮度。</small>
+</article>
+<article>
+<label class="row"><span><strong>状态指示灯</strong><small>配网和对时时闪烁，对时后熄灭</small></span>
+<input type="checkbox" name="led" role="switch" value="1" @led@></label>
+</article>
+<button class="primary" type="submit">保存设置</button>
+</form>
+<script>
+(function(){
+ var f=document.getElementById('prefs');
+ function update(){
+   var a=f.elements.start.value,b=f.elements.end.value;
+   document.querySelector('output[for=day]').textContent=f.elements.day.value+'%';
+   document.querySelector('output[for=night]').textContent=f.elements.night.value+'%';
+   if(a&&b)document.getElementById('period').textContent=a===b?'起止时间相同，全天使用白天亮度。':a+' 至 '+(b<a?'次日 ':'')+b+' 使用夜间亮度。';
+ }
+ f.addEventListener('input',update);
+ update();
+})();
+</script>
+)HTML";
 
 static const char end[] = "</section></main></body></html>";
 }
