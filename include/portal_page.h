@@ -163,7 +163,7 @@ input:checked:before{transform:translateX(20px)}
 <small id="period">可跨午夜。起止时间相同时，全天使用白天亮度。</small>
 </article>
 <article>
-<label class="row"><span><strong>状态指示灯</strong><small>配网和对时时闪烁，对时后熄灭</small></span>
+<label class="row"><span><strong>蓝色状态灯</strong><small>配网和对时时闪烁，不控制红色电源灯</small></span>
 <input type="checkbox" name="led" role="switch" value="1" @led@></label>
 </article>
 <button class="primary" type="submit">保存设置</button>

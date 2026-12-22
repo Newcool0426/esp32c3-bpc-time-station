@@ -38,7 +38,8 @@
 /* 使用软件 I2C（bit-bang），避免 ESP32-C3 新版 I2C 驱动在 begin() 中卡死。
  * 注意：SW-I2C 构造函数参数顺序为 (rotation, clock, data, reset)，
  *       与 HW-I2C 的 (rotation, reset, clock, data) 不同。 */
-static U8G2_SSD1306_128X64_NONAME_F_SW_I2C u8g2(
+// VCOMH0 扩展可调范围，同时保留已校准的显存尺寸和窗口偏移。
+static U8G2_SSD1306_128X64_VCOMH0_F_SW_I2C u8g2(
     U8G2_R0, /* clock=*/ OLED_SCL, /* data=*/ OLED_SDA, /* reset=*/ U8X8_PIN_NONE);
 
 /* --------------------------------------------------------------- 状态 ---- */
@@ -190,11 +191,19 @@ static void drawPortal(const char* ap, const char* ip, uint32_t elapsed)
 // 只有主循环操作屏幕，网页任务仅发布新设置。
 static void updateContrast(int minute)
 {
-    const int target = displaySettings().contrast(minute);
+    const DisplaySettings settings = displaySettings();
+    const int target = settings.contrast(minute);
     static int applied = -1;
     if (target != applied) {
+        // 低档采用 72×40 面板的 0x22，逐步增加第二阶段预充电时间。
+        const int precharge = 0x22 + ((target * 8 / 255) << 4);
+        u8g2.sendF("ca", 0xD9, precharge);
         u8g2.setContrast(target);
         applied = target;
+        const bool night = settings.isNight(minute);
+        Serial.printf("[oled] %s level=%u%% contrast=%d precharge=0x%02X\n",
+                      night ? "night" : "day", (unsigned)(night ? settings.night : settings.day),
+                      target, precharge);
     }
 }
 
@@ -624,9 +633,13 @@ static void signalTick()
 /* ---------------------------------------------------------------- LED ---- */
 static void updateLed(uint32_t nowMs)
 {
-    if (timeValid) {
-        return;                 /* 授时后指示灯熄灭，不再动作 */
+    static bool idle = false;
+    if (timeValid || !displaySettings().led) {
+        if (!idle) ledWrite(false);
+        idle = true;
+        return;
     }
+    idle = false;
 
     /* 尚未授时：有网无时间=快闪(对时中)，无网=慢闪 */
     static uint32_t nextToggle = 0;
