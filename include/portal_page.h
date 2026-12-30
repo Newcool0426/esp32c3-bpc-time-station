@@ -97,7 +97,7 @@ static const char form[] = R"HTML(
 <datalist id="nets">)HTML";
 
 static const char controls[] = R"HTML(</datalist></div>
-<div class="row"><label for="pwd">Wi-Fi 密码</label><small>开放网络可留空</small></div>
+<div class="row"><label for="pwd">Wi-Fi 密码</label></div>
 <div class="field"><input id="pwd" name="pass" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
 <button type="button" id="reveal" hidden>显示</button></div>
 <button class="primary" type="submit">连接 Wi-Fi</button>
@@ -169,13 +169,13 @@ static const char bpcCard[] = R"HTML(
 <div id="txData" hidden>
 <div class="row"><strong id="txClock"></strong><small id="txHz"></small></div>
 <div id="txGraph" aria-hidden="true"></div>
-<div class="row"><small id="txSlot"></small><small>每格 1 秒 · 橙色为当前秒</small></div>
+<div class="row"><small id="txSlot"></small></div>
 <div class="row stats">
 <div><small>当前符号</small><br><b id="txSymbol"></b></div>
 <div><small>负脉冲宽度</small><br><b id="txWidth"></b></div>
 <div><small>载波占空比</small><br><b>49.6%</b></div>
 </div>
-<div class="row stats"><b>本秒波形</b><small>按 PWM 设置绘制 · 非实测</small></div>
+<div class="row stats"><b>本秒波形</b></div>
 <svg id="wave" viewBox="0 0 1000 82" preserveAspectRatio="none" role="img" aria-label="本秒载波占空比变化">
 <rect id="gap" y="0" height="82" fill="#ffebd0"/>
 <path id="trace" fill="none" stroke="#00766b" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
@@ -183,7 +183,7 @@ static const char bpcCard[] = R"HTML(
 <div class="row"><small>0 ms</small><small>500 ms</small><small>1 s</small></div>
 <div class="row stats"><label for="pulseChoice">负脉冲档位</label><b id="txDuty"></b></div>
 <div style="display:flex;gap:8px;margin:8px 0"><select id="pulseChoice"></select><button type="button" id="pulseSave" disabled>保存</button></div>
-<small id="pulseHint" role="status">仅改变橙色时段内的占空比，保存后下一秒生效。</small>
+<small id="pulseHint" role="status"></small>
 </div>
 <noscript>请开启 JavaScript 查看实时信号。</noscript>
 </div>
@@ -197,7 +197,7 @@ static const char bpcCard[] = R"HTML(
  choice.onchange=()=>{
    dirty=Number(choice.value)!==current;
    save.disabled=!dirty;
-   hint.textContent=dirty?'尚未保存，当前发射设置不变。':'已与设备同步';
+   hint.textContent='';
  };
  save.onclick=async()=>{
    if(!dirty||saving)return;
@@ -207,7 +207,7 @@ static const char bpcCard[] = R"HTML(
    try{
      const r=await fetch('/pulse',{method:'POST',body:new URLSearchParams({token:'@token@',duty:choice.value}),signal:ctl.signal});
      if(!r.ok)throw Error(r.status);
-     hint.textContent='已保存，等待下一秒同步';
+     hint.textContent='已保存';
    }catch(e){
      hint.textContent=e.message==='403'?'页面已过期，请刷新。':'未确认保存，请核对当前档位。';
      dirty=false;
@@ -240,7 +240,7 @@ static const char bpcCard[] = R"HTML(
      else if(Number(choice.value)===current){
        dirty=false;
        save.disabled=true;
-       hint.textContent='已与设备同步';
+       hint.textContent='';
      }else save.disabled=false;
    }
    for(let i=0;i<20;i++){
@@ -315,37 +315,27 @@ input:checked:before{transform:translateX(20px)}
 <output for="night">@night@%</output></div>
 <input type="range" id="night" name="night" min="1" max="100" value="@night@">
 <article>
-<div class="row"><strong>夜间时段</strong><small>北京时间</small></div>
+<div class="row"><strong>夜间时段</strong></div>
 <div class="times">
 <label>开始时间<input type="time" required name="start" value="@start@"></label>
 <label>结束时间<input type="time" required name="end" value="@end@"></label>
 </div>
-<small id="period">可跨午夜。起止时间相同时，全天使用白天亮度。</small>
+<small id="period"></small>
 </article>
 <article>
-<label class="row"><span><strong>状态灯 · GPIO8</strong><small>配网、等待对时时闪烁，对时后熄灭。红色电源灯独立供电。</small></span>
+<label class="row"><span><strong>蓝色状态灯</strong></span>
 <input type="checkbox" name="led" role="switch" value="1" @led@></label>
-@ledTest@
 </article>
 <button class="primary" type="submit">保存设置</button>
 </form>
 <script>
 (function(){
  var f=document.getElementById('prefs');
- const test=document.getElementById('ledTest');
- if(test)test.onclick=async()=>{
-   test.disabled=true;
-   try{
-     const r=await fetch('/led-test',{method:'POST',body:new URLSearchParams({token:'@token@'})});
-     test.textContent=r.ok?'请观察是否闪烁 5 次':r.status===409?'请先开启状态灯并保存':'请刷新后重试';
-   }catch(e){test.textContent='连接失败'}
-   setTimeout(()=>{test.disabled=false;test.textContent='试灯 5 秒'},5000);
- };
  function update(){
    var a=f.elements.start.value,b=f.elements.end.value;
    document.querySelector('output[for=day]').textContent=f.elements.day.value+'%';
    document.querySelector('output[for=night]').textContent=f.elements.night.value+'%';
-   if(a&&b)document.getElementById('period').textContent=a===b?'起止时间相同，全天使用白天亮度。':a+' 至 '+(b<a?'次日 ':'')+b+' 使用夜间亮度。';
+   if(a&&b)document.getElementById('period').textContent=a===b?'全天使用白天亮度':'';
  }
  f.addEventListener('input',update);
  update();
@@ -392,10 +382,9 @@ static const char wifiAddFormMid[] = R"HTML(">
 <div class="field"><input id="wifi-ssid" name="ssid" value=")HTML";
 
 static const char wifiAddFormPost[] = R"HTML(" placeholder="输入 2.4 GHz Wi-Fi 名称" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" style="padding-right:13px"></div>
-<div class="row"><label for="wifi-pwd">Wi-Fi 密码</label><small>开放网络可留空</small></div>
+<div class="row"><label for="wifi-pwd">Wi-Fi 密码</label></div>
 <div class="field"><input id="wifi-pwd" name="pass" type="password" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="wifi-reveal" hidden>显示</button></div>
 <button class="primary" type="submit">保存 Wi-Fi</button>
-<small class="note">仅支持 2.4 GHz，不切换当前连接；同名网络将更新密码</small>
 </form>
 <script>
 (function(){
@@ -409,7 +398,7 @@ static const char wifiAddFormPost[] = R"HTML(" placeholder="输入 2.4 GHz Wi-Fi
  };
 })();
 </script>
-<div class="saved-head row"><strong>已保存的网络</strong><small>断线或重启后自动尝试</small></div>)HTML";
+<div class="saved-head row"><strong>已保存的网络</strong></div>)HTML";
 
 static const char savedWifiItem[] = R"HTML(<li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.01"/></svg><bdi>)HTML";
 

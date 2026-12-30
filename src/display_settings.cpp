@@ -180,7 +180,6 @@ void page(WebServer& server, bool onPortal, int status, const char* notice,
         html += "</p>";
     }
     html += portal::display;
-    html.replace("@ledTest@", onPortal ? "" : "<button type='button' id='ledTest'>试灯 5 秒</button>");
     char timeText[6];
     snprintf(timeText, sizeof(timeText), "%02d:%02d", s.start / 60, s.start % 60);
     html.replace("@start@", timeText);
@@ -342,8 +341,8 @@ void attachDisplayPage(WebServer& server, bool onPortal)
         const char* wifiNotice = nullptr;
         if (!onPortal) {
             String w = server.arg("wifi");
-            if (w == "added") wifiNotice = "已添加到已知网络，进入该网络范围后将自动连接。";
-            else if (w == "updated") wifiNotice = "已更新该网络的 Wi-Fi 密码。";
+            if (w == "added") wifiNotice = "已添加 Wi-Fi";
+            else if (w == "updated") wifiNotice = "密码已更新";
         }
         page(server, onPortal, 200, notice, wifiNotice);
     };
