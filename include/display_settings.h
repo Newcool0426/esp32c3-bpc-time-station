@@ -33,3 +33,7 @@ void loadDisplaySettings();
 DisplaySettings displaySettings();
 void attachDisplayPage(WebServer& server, bool onPortal);
 void startSettingsServer();
+
+// 每秒由发射任务发布一次，网页任务只读取快照。
+void publishBpcStatus(const struct tm& local, const uint8_t (&symbols)[20],
+                      uint8_t duty, bool ready);

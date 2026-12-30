@@ -144,6 +144,84 @@ static const char removeForm[] = R"HTML(</bdi></summary>
 <form method="post" action="/forget"><input type="hidden" name="ssid" value=")HTML";
 static const char confirm[] = R"HTML("><button class="danger" name="confirm" value="yes">确认删除此网络</button></form></details></li>)HTML";
 
+static const char bpcCard[] = R"HTML(
+<style>
+#tx{font-variant-numeric:tabular-nums}
+#txState{padding:3px 10px;border-radius:20px;font-weight:600;background:var(--field)}
+#txState.live{color:#00675c;background:#dcf7ef}
+#txState.live:before{content:"";display:inline-block;width:7px;height:7px;background:#008675;border-radius:50%;margin-right:6px;vertical-align:2px}
+#txClock{font-size:27px;letter-spacing:.5px}
+#txGraph{display:grid;grid-template-columns:repeat(20,minmax(0,1fr));gap:3px;align-items:end;height:40px;margin:12px 0 8px}
+#txGraph i{border-radius:3px 3px 1px 1px;background:#cee5e3}
+#txGraph .past{background:#409e96}
+#txGraph .now{background:#d87812;outline:1px solid #ba5d00;outline-offset:1px}
+#txData{margin-top:10px}
+#txData .row{flex-wrap:wrap}
+#txData .stats{border-top:1px solid var(--line);padding-top:12px;margin-top:12px;font-size:14px}
+#txData b{font-weight:600}
+#txData small{font-size:12px}
+</style>
+<div id="tx">
+<div class="row"><h2>BPC 授时信号</h2><small id="txState">正在读取</small></div>
+<div id="txData" hidden>
+<div class="row"><strong id="txClock"></strong><small id="txHz"></small></div>
+<div id="txGraph" aria-hidden="true"></div>
+<div class="row"><small id="txSlot"></small><small>每格 1 秒 · 橙色为当前秒</small></div>
+<div class="row stats">
+<div><small>当前符号</small><br><b id="txSymbol"></b></div>
+<div><small>负脉冲宽度</small><br><b id="txWidth"></b></div>
+<div><small>脉冲占空比</small><br><b id="txDuty"></b></div>
+</div></div>
+<noscript>请开启 JavaScript 查看实时信号。</noscript>
+</div>
+<script>
+(function(){
+ const el=id=>document.getElementById(id), graph=el('txGraph');
+ for(let i=0;i<20;i++)graph.appendChild(document.createElement('i'));
+ function state(text,active){
+   el('txState').textContent=text;
+   el('txState').className=active?'live':'';
+   el('txData').hidden=!active;
+ }
+ function render(s){
+   if(s.state!=='tx'){
+     state(({sync:'等待对时',error:'载波初始化失败',stale:'信号未更新'})[s.state]||'状态未知',false);
+     return;
+   }
+   const symbol=s.frame[s.slot], mark=symbol==='-';
+   el('txClock').textContent=s.time;
+   el('txHz').textContent='载波 '+s.hz/1000+' kHz';
+   el('txSlot').textContent='帧进度 '+(s.slot+1)+' / 20';
+   el('txSymbol').textContent=mark?'帧起点':symbol;
+   el('txWidth').textContent=mark?'无脉冲':(Number(symbol)+1)*100+' ms';
+   el('txDuty').textContent=mark?'—':(s.duty/256*100).toFixed(1)+'%';
+   for(let i=0;i<20;i++){
+     const bar=graph.children[i], v=s.frame[i];
+     bar.style.height=(v==='-'?4:(Number(v)+1)*10)+'px';
+     bar.className=i===s.slot?'now':i<s.slot?'past':'';
+   }
+   state('发送中',true);
+ }
+ let busy=false;
+ async function poll(){
+   if(document.hidden||busy)return;
+   busy=true;
+   const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),3000);
+   try{
+     const res=await fetch('/bpc',{cache:'no-store',signal:ctl.signal});
+     if(!res.ok)throw Error();
+     render(await res.json());
+   }catch(e){state('连接中断',false)}
+   finally{clearTimeout(timer);busy=false}
+ }
+ document.addEventListener('visibilitychange',poll);
+ setInterval(poll,1000);
+ poll();
+})();
+</script>
+</section><section>
+)HTML";
+
 static const char display[] = R"HTML(
 <style>
 output{font-size:17px;font-weight:650;color:var(--accent);font-variant-numeric:tabular-nums}

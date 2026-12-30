@@ -99,12 +99,14 @@ static inline void ledWrite(bool on)
 }
 
 /* -------------------------------------------------------------- 载波 ----- */
+static bool carrierReady = false;
+
 static void carrierInit()
 {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-    ledcAttachChannel(BPC_PIN, BPC_FREQ_HZ, 8, BPC_LEDC_CHANNEL);
+    carrierReady = ledcAttachChannel(BPC_PIN, BPC_FREQ_HZ, 8, BPC_LEDC_CHANNEL);
 #else
-    ledcSetup(BPC_LEDC_CHANNEL, BPC_FREQ_HZ, 8);
+    carrierReady = ledcSetup(BPC_LEDC_CHANNEL, BPC_FREQ_HZ, 8) > 0;
     ledcAttachPin(BPC_PIN, BPC_LEDC_CHANNEL);
 #endif
 }
@@ -614,7 +616,11 @@ static void signalTick()
             carrierPulse();                 /* 整秒开始处的负脉冲（降幅） */
             carrierOff = true;
             offUntilUs = nowUs + (uint32_t)offMs * 1000;
+        } else {
+            // 首次对时恰逢帧起点时，载波仍可能处于启动静默状态。
+            carrierOn();
         }
+        publishBpcStatus(t, bpcSym, g_pulseDuty, carrierReady);
         /* 屏幕刷新固定在“整秒后 OLED_RENDER_DELAY_MS”这一时刻，
          * 与负脉冲宽度无关，秒数跳动才均匀 */
         pendingTm = t;

@@ -7,12 +7,44 @@
 #include <esp_random.h>
 #include "portal_page.h"
 #include "wifi_provision.h"
+#include "bpc.h"
 
 namespace {
 DisplaySettings current;
 portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
 constexpr const char* key = "display";
 char token[33];
+
+struct BpcSnapshot {
+    uint32_t stamp;
+    uint8_t hour, minute, second, duty;
+    uint8_t symbols[20];
+    bool synced, ready;
+};
+BpcSnapshot bpc{};
+
+void sendBpcStatus(WebServer& server)
+{
+    portENTER_CRITICAL(&guard);
+    BpcSnapshot snap = bpc;
+    portEXIT_CRITICAL(&guard);
+    server.sendHeader("Cache-Control", "no-store");
+    if (!snap.synced || !snap.ready || millis() - snap.stamp > 2500) {
+        const char* state = !snap.synced ? "sync" : !snap.ready ? "error" : "stale";
+        char response[40];
+        snprintf(response, sizeof(response), R"({"state":"%s"})", state);
+        server.send(200, "application/json", response);
+        return;
+    }
+    char frame[21] = {};
+    for (int i = 0; i < 20; ++i)
+        frame[i] = snap.symbols[i] == BPC_NO_GAP ? '-' : '0' + snap.symbols[i];
+    char response[192];
+    snprintf(response, sizeof(response),
+             R"({"state":"tx","time":"%02d:%02d:%02d","slot":%d,"frame":"%s","hz":%d,"duty":%d})",
+             snap.hour, snap.minute, snap.second, snap.second % 20, frame, BPC_FREQ_HZ, snap.duty);
+    server.send(200, "application/json", response);
+}
 
 bool storeSettings(const DisplaySettings& value)
 {
@@ -132,13 +164,16 @@ void page(WebServer& server, bool onPortal, int status, const char* notice,
     const DisplaySettings s = displaySettings();
     String html;
     html.reserve(sizeof(portal::head) + sizeof(portal::display) + 512 +
-                 (onPortal ? 0 : sizeof(portal::wifiCard) + sizeof(portal::wifiRefresh) +
+                 (onPortal ? 0 : sizeof(portal::bpcCard) + sizeof(portal::wifiCard) + sizeof(portal::wifiRefresh) +
                                  sizeof(portal::wifiAddHead) + sizeof(portal::wifiAddFormPre) +
                                  sizeof(portal::wifiAddFormMid) + sizeof(portal::wifiAddFormPost) +
                                  WIFI_MAX_NETS * (sizeof(portal::savedWifiItem) + 64) + 768));
     html += portal::head;
     html.replace("Wi-Fi 设置", onPortal ? "显示设置" : "设备设置");
-    if (!onPortal) html += F("<h2 style='margin-bottom:14px'>显示设置</h2>");
+    if (!onPortal) {
+        html += portal::bpcCard;
+        html += F("<h2 style='margin-bottom:14px'>显示设置</h2>");
+    }
     if (notice) {
         html += status == 200 ? "<p role='status'>" : "<p role='alert'>";
         html += notice;
@@ -261,6 +296,23 @@ void settingsTask(void*)
 }
 } // namespace
 
+void publishBpcStatus(const struct tm& local, const uint8_t (&symbols)[20],
+                      uint8_t duty, bool ready)
+{
+    BpcSnapshot next{};
+    next.stamp = millis();
+    next.hour = local.tm_hour;
+    next.minute = local.tm_min;
+    next.second = local.tm_sec;
+    next.duty = duty;
+    next.ready = ready;
+    next.synced = true;
+    memcpy(next.symbols, symbols, sizeof(symbols));
+    portENTER_CRITICAL(&guard);
+    bpc = next;
+    portEXIT_CRITICAL(&guard);
+}
+
 void loadDisplaySettings()
 {
     Preferences p;
@@ -296,6 +348,7 @@ void attachDisplayPage(WebServer& server, bool onPortal)
     };
     if (!onPortal) {
         server.on("/", HTTP_GET, get);
+        server.on("/bpc", HTTP_GET, [&server]() { sendBpcStatus(server); });
         server.on("/connection", HTTP_GET, [&server]() {
             server.sendHeader("Cache-Control", "no-store");
             server.send(200, "text/html; charset=utf-8", connectionInfo());
