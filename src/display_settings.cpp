@@ -19,6 +19,8 @@ struct BpcSnapshot {
     uint32_t stamp;
     uint8_t hour, minute, second, duty;
     uint8_t symbols[20];
+    int16_t widths[3]; // milliseconds, -1 for missing samples
+    uint8_t duties[3];
     bool synced, ready;
 };
 BpcSnapshot bpc{};
@@ -39,10 +41,12 @@ void sendBpcStatus(WebServer& server)
     char frame[21] = {};
     for (int i = 0; i < 20; ++i)
         frame[i] = snap.symbols[i] == BPC_NO_GAP ? '-' : '0' + snap.symbols[i];
-    char response[192];
+    char response[256];
     snprintf(response, sizeof(response),
-             R"({"state":"tx","time":"%02d:%02d:%02d","slot":%d,"frame":"%s","hz":%d,"duty":%d})",
-             snap.hour, snap.minute, snap.second, snap.second % 20, frame, BPC_FREQ_HZ, snap.duty);
+             R"({"state":"tx","time":"%02d:%02d:%02d","slot":%d,"frame":"%s","hz":%d,"duty":%d,"widths":[%d,%d,%d],"duties":[%d,%d,%d]})",
+             snap.hour, snap.minute, snap.second, snap.second % 20, frame, BPC_FREQ_HZ, snap.duty,
+             snap.widths[0], snap.widths[1], snap.widths[2],
+             snap.duties[0], snap.duties[1], snap.duties[2]);
     server.send(200, "application/json", response);
 }
 
@@ -309,6 +313,18 @@ void publishBpcStatus(const struct tm& local, const uint8_t (&symbols)[20],
     next.synced = true;
     memcpy(next.symbols, symbols, sizeof(symbols));
     portENTER_CRITICAL(&guard);
+    const auto symbol = symbols[next.second % 20];
+    next.widths[2] = symbol == BPC_NO_GAP ? 0 : (symbol + 1) * 100;
+    next.duties[2] = duty;
+    next.widths[0] = next.widths[1] = -1;
+    const int prev = (bpc.hour * 60 + bpc.minute) * 60 + bpc.second;
+    const int now = (next.hour * 60 + next.minute) * 60 + next.second;
+    if (bpc.ready && next.stamp - bpc.stamp < 2000 && (prev + 1) % 86400 == now) {
+        for (int i = 0; i < 2; ++i) {
+            next.widths[i] = bpc.widths[i + 1];
+            next.duties[i] = bpc.duties[i + 1];
+        }
+    }
     bpc = next;
     portEXIT_CRITICAL(&guard);
 }

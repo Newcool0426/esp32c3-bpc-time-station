@@ -158,7 +158,10 @@ static const char bpcCard[] = R"HTML(
 #txData{margin-top:10px}
 #txData .row{flex-wrap:wrap}
 #txData .stats{border-top:1px solid var(--line);padding-top:12px;margin-top:12px;font-size:14px}
-#wave{display:block;width:100%;height:82px;background:linear-gradient(90deg,#dbeae8 1px,transparent 1px) 0 0/10% 100%,#f3faf9;border-radius:9px;margin:8px 0 3px}
+#wave{display:block;width:100%;height:82px;background:linear-gradient(90deg,#dbeae8 1px,transparent 1px) 0 0/3.333333% 100%,#f3faf9;border-radius:9px;margin:8px 0 3px}
+#pulseHint:empty{display:none}
+#waveTimes{display:grid;grid-template-columns:repeat(3,1fr);text-align:center;font-variant-numeric:tabular-nums}
+#waveTimes small:last-child{color:#a34b00;font-weight:650}
 #pulseSave{background:#00766b;color:white;white-space:nowrap}
 #pulseSave:disabled{opacity:.5}
 #txData b{font-weight:600}
@@ -175,12 +178,16 @@ static const char bpcCard[] = R"HTML(
 <div><small>负脉冲宽度</small><br><b id="txWidth"></b></div>
 <div><small>载波占空比</small><br><b>49.6%</b></div>
 </div>
-<div class="row stats"><b>本秒波形</b></div>
-<svg id="wave" viewBox="0 0 1000 82" preserveAspectRatio="none" role="img" aria-label="本秒载波占空比变化">
-<rect id="gap" y="0" height="82" fill="#ffebd0"/>
-<path id="trace" fill="none" stroke="#00766b" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+<div class="row stats"><b>实时波形</b></div>
+<svg id="wave" viewBox="0 0 3000 82" preserveAspectRatio="none" role="img" aria-label="最近三秒载波占空比">
+<rect x="2000" width="1000" height="82" fill="#ffd394" opacity=".45"/>
+<path d="M1000 0V82 M2000 0V82" stroke="#adcac6" vector-effect="non-scaling-stroke"/>
+<g fill="none" stroke-width="2.5" stroke-linejoin="round">
+<path id="trace" stroke="#22877f" vector-effect="non-scaling-stroke"/>
+<path id="liveTrace" stroke="#c15a00" vector-effect="non-scaling-stroke"/>
+</g>
 </svg>
-<div class="row"><small>0 ms</small><small>500 ms</small><small>1 s</small></div>
+<div id="waveTimes"><small></small><small></small><small></small></div>
 <div class="row stats"><label for="pulseChoice">负脉冲档位</label><b id="txDuty"></b></div>
 <div style="display:flex;gap:8px;margin:8px 0"><select id="pulseChoice"></select><button type="button" id="pulseSave" disabled>保存</button></div>
 <small id="pulseHint" role="status"></small>
@@ -230,9 +237,18 @@ static const char bpcCard[] = R"HTML(
    el('txSlot').textContent='帧进度 '+(s.slot+1)+' / 20';
    el('txSymbol').textContent=mark?'帧起点':symbol;
    el('txWidth').textContent=mark?'无脉冲':(Number(symbol)+1)*100+' ms';
-   const ms=mark?0:(Number(symbol)+1)*100, low=72-62*s.duty/127;
-   el('gap').setAttribute('width',ms);
-   el('trace').setAttribute('d',ms?'M0 10 V'+low+' H'+ms+' V10 H1000':'M0 10 H1000');
+   const [h,m,sec]=s.time.split(':').map(Number);
+   let past='';
+   for(let i=0;i<3;i++){
+     const ms=s.widths[i], x=i*1000, low=72-62*s.duties[i]/127;
+     const t=(h*3600+m*60+sec+i-2+86400)%86400;
+     const label=[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(n=>String(n).padStart(2,'0')).join(':');
+     el('waveTimes').children[i].textContent=ms<0?'—':label;
+     const path=ms<0?'':'M'+x+' 10'+(ms?' V'+low+' h'+ms+' V10':'')+' H'+(x+1000);
+     if(i<2)past+=path;
+     else el('liveTrace').setAttribute('d',path);
+   }
+   el('trace').setAttribute('d',past);
    el('txDuty').textContent='当前 · '+mode(s.duty);
    current=s.duty;
    if(!saving){
