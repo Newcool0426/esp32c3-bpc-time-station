@@ -663,9 +663,31 @@ static void signalTick()
 }
 
 /* ---------------------------------------------------------------- LED ---- */
+static std::atomic<bool> ledTestRequested{false};
+
+void startLedTest()
+{
+    ledTestRequested.store(true);
+}
+
 static void updateLed(uint32_t nowMs)
 {
     static bool idle = false;
+    static bool testing = false;
+    static uint32_t started;
+    if (ledTestRequested.exchange(false)) {
+        started = nowMs;
+        testing = true;
+    }
+    if (testing) {
+        uint32_t elapsed = nowMs - started;
+        if (elapsed < 5000 && displaySettings().led) {
+            ledWrite((elapsed / 500) % 2 == 0);
+            return;
+        }
+        testing = false;
+        ledWrite(false);
+    }
     if (timeValid || !displaySettings().led) {
         if (!idle) ledWrite(false);
         idle = true;

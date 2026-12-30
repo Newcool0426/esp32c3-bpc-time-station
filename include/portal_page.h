@@ -323,14 +323,24 @@ input:checked:before{transform:translateX(20px)}
 <small id="period">可跨午夜。起止时间相同时，全天使用白天亮度。</small>
 </article>
 <article>
-<label class="row"><span><strong>蓝色状态灯</strong><small>配网和对时时闪烁，不控制红色电源灯</small></span>
+<label class="row"><span><strong>状态灯 · GPIO8</strong><small>配网、等待对时时闪烁，对时后熄灭。红色电源灯独立供电。</small></span>
 <input type="checkbox" name="led" role="switch" value="1" @led@></label>
+@ledTest@
 </article>
 <button class="primary" type="submit">保存设置</button>
 </form>
 <script>
 (function(){
  var f=document.getElementById('prefs');
+ const test=document.getElementById('ledTest');
+ if(test)test.onclick=async()=>{
+   test.disabled=true;
+   try{
+     const r=await fetch('/led-test',{method:'POST',body:new URLSearchParams({token:'@token@'})});
+     test.textContent=r.ok?'请观察是否闪烁 5 次':r.status===409?'请先开启状态灯并保存':'请刷新后重试';
+   }catch(e){test.textContent='连接失败'}
+   setTimeout(()=>{test.disabled=false;test.textContent='试灯 5 秒'},5000);
+ };
  function update(){
    var a=f.elements.start.value,b=f.elements.end.value;
    document.querySelector('output[for=day]').textContent=f.elements.day.value+'%';

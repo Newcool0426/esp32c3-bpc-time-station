@@ -39,3 +39,4 @@ void publishBpcStatus(const struct tm& local, const uint8_t (&symbols)[20],
                       uint8_t duty, bool ready);
 
 bool savePulseDuty(uint8_t duty);
+void startLedTest();

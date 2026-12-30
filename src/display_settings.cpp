@@ -180,6 +180,7 @@ void page(WebServer& server, bool onPortal, int status, const char* notice,
         html += "</p>";
     }
     html += portal::display;
+    html.replace("@ledTest@", onPortal ? "" : "<button type='button' id='ledTest'>试灯 5 秒</button>");
     char timeText[6];
     snprintf(timeText, sizeof(timeText), "%02d:%02d", s.start / 60, s.start % 60);
     html.replace("@start@", timeText);
@@ -349,6 +350,18 @@ void attachDisplayPage(WebServer& server, bool onPortal)
     if (!onPortal) {
         server.on("/", HTTP_GET, get);
         server.on("/bpc", HTTP_GET, [&server]() { sendBpcStatus(server); });
+        server.on("/led-test", HTTP_POST, [&server]() {
+            if (server.arg("token") != token) {
+                server.send(403, "text/plain", "expired");
+                return;
+            }
+            if (!displaySettings().led) {
+                server.send(409, "text/plain", "disabled");
+                return;
+            }
+            startLedTest();
+            server.send(200, "text/plain", "started");
+        });
         server.on("/pulse", HTTP_POST, [&server]() {
             if (server.arg("token") != token) {
                 server.send(403, "text/plain", "expired");
