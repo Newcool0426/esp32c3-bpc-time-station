@@ -349,6 +349,20 @@ void attachDisplayPage(WebServer& server, bool onPortal)
     if (!onPortal) {
         server.on("/", HTTP_GET, get);
         server.on("/bpc", HTTP_GET, [&server]() { sendBpcStatus(server); });
+        server.on("/pulse", HTTP_POST, [&server]() {
+            if (server.arg("token") != token) {
+                server.send(403, "text/plain", "expired");
+                return;
+            }
+            String raw = server.arg("duty");
+            long duty = raw.toInt();
+            if (raw != String(duty) || duty < 0 || duty > 64) {
+                server.send(400, "text/plain", "invalid");
+                return;
+            }
+            bool ok = savePulseDuty((uint8_t)duty);
+            server.send(ok ? 200 : 400, "text/plain", ok ? "saved" : "rejected");
+        });
         server.on("/connection", HTTP_GET, [&server]() {
             server.sendHeader("Cache-Control", "no-store");
             server.send(200, "text/html; charset=utf-8", connectionInfo());

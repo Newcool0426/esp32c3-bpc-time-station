@@ -158,6 +158,9 @@ static const char bpcCard[] = R"HTML(
 #txData{margin-top:10px}
 #txData .row{flex-wrap:wrap}
 #txData .stats{border-top:1px solid var(--line);padding-top:12px;margin-top:12px;font-size:14px}
+#wave{display:block;width:100%;height:82px;background:linear-gradient(90deg,#dbeae8 1px,transparent 1px) 0 0/10% 100%,#f3faf9;border-radius:9px;margin:8px 0 3px}
+#pulseSave{background:#00766b;color:white;white-space:nowrap}
+#pulseSave:disabled{opacity:.5}
 #txData b{font-weight:600}
 #txData small{font-size:12px}
 </style>
@@ -170,13 +173,46 @@ static const char bpcCard[] = R"HTML(
 <div class="row stats">
 <div><small>当前符号</small><br><b id="txSymbol"></b></div>
 <div><small>负脉冲宽度</small><br><b id="txWidth"></b></div>
-<div><small>脉冲占空比</small><br><b id="txDuty"></b></div>
-</div></div>
+<div><small>载波占空比</small><br><b>49.6%</b></div>
+</div>
+<div class="row stats"><b>本秒波形</b><small>按 PWM 设置绘制 · 非实测</small></div>
+<svg id="wave" viewBox="0 0 1000 82" preserveAspectRatio="none" role="img" aria-label="本秒载波占空比变化">
+<rect id="gap" y="0" height="82" fill="#ffebd0"/>
+<path id="trace" fill="none" stroke="#00766b" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+</svg>
+<div class="row"><small>0 ms</small><small>500 ms</small><small>1 s</small></div>
+<div class="row stats"><label for="pulseChoice">负脉冲档位</label><b id="txDuty"></b></div>
+<div style="display:flex;gap:8px;margin:8px 0"><select id="pulseChoice"></select><button type="button" id="pulseSave" disabled>保存</button></div>
+<small id="pulseHint" role="status">仅改变橙色时段内的占空比，保存后下一秒生效。</small>
+</div>
 <noscript>请开启 JavaScript 查看实时信号。</noscript>
 </div>
 <script>
 (function(){
  const el=id=>document.getElementById(id), graph=el('txGraph');
+ const choice=el('pulseChoice'), save=el('pulseSave'), hint=el('pulseHint');
+ const mode=d=>d?(d/256*100).toFixed(1)+'%':'完全关断';
+ for(const d of [0,8,12,20,28,36,48,64])choice.add(new Option(mode(d)+(d===20?' · 默认':''),d));
+ let dirty=false, saving=false, current=-1;
+ choice.onchange=()=>{
+   dirty=Number(choice.value)!==current;
+   save.disabled=!dirty;
+   hint.textContent=dirty?'尚未保存，当前发射设置不变。':'已与设备同步';
+ };
+ save.onclick=async()=>{
+   if(!dirty||saving)return;
+   saving=choice.disabled=save.disabled=true;
+   hint.textContent='正在保存…';
+   const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),5000);
+   try{
+     const r=await fetch('/pulse',{method:'POST',body:new URLSearchParams({token:'@token@',duty:choice.value}),signal:ctl.signal});
+     if(!r.ok)throw Error(r.status);
+     hint.textContent='已保存，等待下一秒同步';
+   }catch(e){
+     hint.textContent=e.message==='403'?'页面已过期，请刷新。':'未确认保存，请核对当前档位。';
+     dirty=false;
+   }finally{clearTimeout(timer);saving=choice.disabled=false}
+ };
  for(let i=0;i<20;i++)graph.appendChild(document.createElement('i'));
  function state(text,active){
    el('txState').textContent=text;
@@ -194,7 +230,19 @@ static const char bpcCard[] = R"HTML(
    el('txSlot').textContent='帧进度 '+(s.slot+1)+' / 20';
    el('txSymbol').textContent=mark?'帧起点':symbol;
    el('txWidth').textContent=mark?'无脉冲':(Number(symbol)+1)*100+' ms';
-   el('txDuty').textContent=mark?'—':(s.duty/256*100).toFixed(1)+'%';
+   const ms=mark?0:(Number(symbol)+1)*100, low=72-62*s.duty/127;
+   el('gap').setAttribute('width',ms);
+   el('trace').setAttribute('d',ms?'M0 10 V'+low+' H'+ms+' V10 H1000':'M0 10 H1000');
+   el('txDuty').textContent='当前 · '+mode(s.duty);
+   current=s.duty;
+   if(!saving){
+     if(!dirty)choice.value=String(current);
+     else if(Number(choice.value)===current){
+       dirty=false;
+       save.disabled=true;
+       hint.textContent='已与设备同步';
+     }else save.disabled=false;
+   }
    for(let i=0;i<20;i++){
      const bar=graph.children[i], v=s.frame[i];
      bar.style.height=(v==='-'?4:(Number(v)+1)*10)+'px';

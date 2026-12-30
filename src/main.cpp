@@ -1,3 +1,4 @@
+#include <atomic>
 /*
  * ============================================================================
  *  ESP32-C3 BPC 68.5 kHz 授时站 / Time-signal station
@@ -70,8 +71,8 @@ static String   g_pass;
 /* 负脉冲占空比：运行时可用 BOOT 短按调节，保存在 NVS */
 static const uint8_t PULSE_PRESETS[] = {0, 8, 12, 20, 28, 36, 48, 64};
 #define PULSE_PRESET_COUNT (sizeof(PULSE_PRESETS) / sizeof(PULSE_PRESETS[0]))
-static uint8_t  g_pulseDuty  = BPC_PULSE_DUTY;
-static uint8_t  g_pulseIdx   = 0;
+static std::atomic<uint8_t> g_pulseDuty  = BPC_PULSE_DUTY;
+static SemaphoreHandle_t pulseLock;
 static char     g_toast[16]  = {0};
 static uint32_t g_toastUntil = 0;
 
@@ -130,12 +131,12 @@ static inline void carrierSilent()
 }
 
 /* 负脉冲：载波幅度降低到 g_pulseDuty（而非完全关断） */
-static inline void carrierPulse()
+static inline void carrierPulse(uint8_t duty)
 {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-    ledcWriteChannel(BPC_LEDC_CHANNEL, g_pulseDuty);
+    ledcWriteChannel(BPC_LEDC_CHANNEL, duty);
 #else
-    ledcWrite(BPC_LEDC_CHANNEL, g_pulseDuty);
+    ledcWrite(BPC_LEDC_CHANNEL, duty);
 #endif
 }
 
@@ -323,16 +324,37 @@ static void renderClock(const struct tm* t)
 }
 
 /* BOOT 短按：切换负脉冲深度（保存在 NVS），并临时显示当前值 */
+// Serialize the two writers. The timing loop only reads the atomic value.
+static bool updatePulse(int requested)
+{
+    if (!pulseLock || xSemaphoreTake(pulseLock, pdMS_TO_TICKS(250)) != pdTRUE) return false;
+    bool saved = false;
+    for (unsigned i = 0; i < PULSE_PRESET_COUNT; ++i) {
+        if (PULSE_PRESETS[i] != (requested < 0 ? g_pulseDuty.load() : requested)) continue;
+        uint8_t next = requested < 0 ? PULSE_PRESETS[(i + 1) % PULSE_PRESET_COUNT] : requested;
+        saved = next == g_pulseDuty.load();
+        if (!saved) {
+            Preferences p;
+            if (p.begin("bpc", false)) {
+                saved = p.putUChar("pulse", next) == 1;
+                p.end();
+            }
+            if (saved) g_pulseDuty.store(next);
+        }
+        break;
+    }
+    xSemaphoreGive(pulseLock);
+    return saved;
+}
+
+bool savePulseDuty(uint8_t duty)
+{
+    return updatePulse(duty);
+}
+
 static void cyclePulseDuty()
 {
-    g_pulseIdx = (uint8_t)((g_pulseIdx + 1) % PULSE_PRESET_COUNT);
-    g_pulseDuty = PULSE_PRESETS[g_pulseIdx];
-
-    Preferences p;
-    p.begin("bpc", false);
-    p.putUChar("pulse", g_pulseDuty);
-    p.end();
-
+    if (!updatePulse(-1)) return;
     snprintf(g_toast, sizeof(g_toast), "PULSE %d", (int)g_pulseDuty);
     g_toastUntil = millis() + 3000;
     Serial.printf("pulse duty -> %d (0=full off)\n", (int)g_pulseDuty);
@@ -388,10 +410,10 @@ void setup()
         p.begin("bpc", true);
         g_pulseDuty = p.getUChar("pulse", BPC_PULSE_DUTY);
         p.end();
-        g_pulseIdx = 0;
-        for (uint8_t i = 0; i < PULSE_PRESET_COUNT; ++i) {
-            if (PULSE_PRESETS[i] == g_pulseDuty) g_pulseIdx = i;
-        }
+        pulseLock = xSemaphoreCreateMutex();
+        bool valid = false;
+        for (auto preset : PULSE_PRESETS) valid |= preset == g_pulseDuty.load();
+        if (!valid) g_pulseDuty.store(BPC_PULSE_DUTY);
         Serial.printf("[init] pulse duty = %d (0=full off)\n", (int)g_pulseDuty);
     }
 
@@ -606,6 +628,7 @@ static void signalTick()
         }
 
         /* 符号 0→100ms, 1→200ms, 2→300ms, 3→400ms；BPC_NO_GAP 表示无间隙 */
+        const uint8_t duty = g_pulseDuty.load();
         int offMs = (bpcSym[fs] == BPC_NO_GAP) ? 0 : ((int)bpcSym[fs] + 1) * 100;
 
         if (carrierOff) {                   /* 上一秒的负脉冲收尾 */
@@ -613,14 +636,14 @@ static void signalTick()
             carrierOff = false;
         }
         if (offMs > 0) {
-            carrierPulse();                 /* 整秒开始处的负脉冲（降幅） */
+            carrierPulse(duty);                 /* 整秒开始处的负脉冲（降幅） */
             carrierOff = true;
             offUntilUs = nowUs + (uint32_t)offMs * 1000;
         } else {
             // 首次对时恰逢帧起点时，载波仍可能处于启动静默状态。
             carrierOn();
         }
-        publishBpcStatus(t, bpcSym, g_pulseDuty, carrierReady);
+        publishBpcStatus(t, bpcSym, duty, carrierReady);
         /* 屏幕刷新固定在“整秒后 OLED_RENDER_DELAY_MS”这一时刻，
          * 与负脉冲宽度无关，秒数跳动才均匀 */
         pendingTm = t;
